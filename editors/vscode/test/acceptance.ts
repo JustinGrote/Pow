@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { CodeActionKind, commands, debug, DiagnosticSeverity, DocumentHighlightKind, extensions, FoldingRangeKind, FunctionBreakpoint, languages, Location, Position, Range, Selection, SourceBreakpoint, SymbolKind, Uri, window, workspace, WorkspaceEdit } from "vscode";
 import type { CallHierarchyIncomingCall, CallHierarchyItem, CallHierarchyOutgoingCall, CodeAction, CodeLens, CompletionList, DebugSession, DocumentHighlight, DocumentLink, DocumentSymbol, FoldingRange, InlineValue, InlayHint, SemanticTokens, SemanticTokensLegend, SignatureHelp, SymbolInformation, Terminal, TextEdit, TypeHierarchyItem } from "vscode";
 import { matchesOpenDocumentVersions } from "../src/fileRename.js";
@@ -264,7 +265,7 @@ suite("PowerShell in VS Code", () => {
         const cleared = diagnosticsWhen(document.uri, count => count === 0);
         assert.ok(await workspace.applyEdit(fix.edit));
         await cleared;
-        assert.equal(document.getText(), `${text}\n${delimiter}`);
+        assert.equal(document.getText().replaceAll("\r\n", "\n"), `${text}\n${delimiter}`);
       } finally {
         await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
       }
@@ -1027,6 +1028,8 @@ suite("PowerShell in VS Code", () => {
       const busy = join(directory, "busy");
       terminal.sendText(`[IO.File]::WriteAllText(${quote(busy)}, ''); Start-Sleep -Seconds 15`);
       await eventually(() => existsSync(busy), "The shared terminal did not start its long-running command");
+      // The marker is written immediately before the blocking command; let the engine enter that command.
+      await delay(500);
       const started = performance.now();
       assert.deepEqual((await complete(commandPosition)).map(item => item.label), ["Get-LspExampleStatic"]);
       assert.ok(performance.now() - started < 1500, "Busy shared terminal held up completion");
