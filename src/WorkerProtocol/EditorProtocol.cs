@@ -16,12 +16,10 @@ public static class EditorProtocol
     public const int Version = 1;
     internal const int MaximumPathLength = 32_767;
     private const int MaximumFrameLength = 100 * 1024;
-    private const string PipePrefix = "pow-lsp-editor-";
     private static readonly MessagePackSerializer Serializer = new();
 
     public static bool IsPipeName(string? name) =>
-        name is not null && name.Length == PipePrefix.Length + 32 && name.StartsWith(PipePrefix, StringComparison.Ordinal) &&
-        Guid.TryParseExact(name.AsSpan(PipePrefix.Length), "N", out _);
+        DebugProtocol.IsGuidPipeName(name, "pow-ed-") || DebugProtocol.IsGuidPipeName(name, "pow-lsp-editor-");
 
     public static Task SendAsync(Stream pipe, OpenFileRequest request, CancellationToken token) =>
         AnalysisProtocol.WriteFrameAsync(pipe, Serializer.Serialize(request), token, MaximumFrameLength);

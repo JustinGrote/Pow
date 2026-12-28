@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { commands, debug, DebugAdapterExecutable, extensions, Uri, window, workspace, type ExtensionContext, type Terminal } from "vscode";
 import type { LanguageClient } from "vscode-languageclient/node";
 import { matchesOpenDocumentVersions } from "./fileRename.js";
+import { registerPowerShellRuntime } from "./powerShellRuntime.js";
 
 let client: LanguageClient | undefined;
 let starting: Promise<void> | undefined;
@@ -17,7 +18,9 @@ let session: {
 } | undefined;
 
 export async function activate(context: ExtensionContext): Promise<void> {
-  const start = () => startLanguageClient(context).catch((error: unknown) => {
+  const executable = registerPowerShellRuntime(context);
+  const env = { ...process.env, ...(executable !== undefined && { POWERSHELL_LSP_PWSH: executable }) };
+  const start = () => startLanguageClient(context, env).catch((error: unknown) => {
     void window.showErrorMessage(`PowerShell LSP could not start: ${String(error)}`);
   });
   context.subscriptions.push(debug.registerDebugAdapterDescriptorFactory("powershell-lsp", {
@@ -30,10 +33,10 @@ export async function activate(context: ExtensionContext): Promise<void> {
           throw new Error("Run PowerShell LSP: Open Shared Terminal before attaching.");
         }
         return new DebugAdapterExecutable(serverPath(context), ["dap"], {
-          env: { ...process.env, POWERSHELL_LSP_DAP_PIPE: session.debugPipe },
+          env: { ...env, POWERSHELL_LSP_DAP_PIPE: session.debugPipe },
         });
       }
-      return new DebugAdapterExecutable(serverPath(context), ["dap"]);
+      return new DebugAdapterExecutable(serverPath(context), ["dap"], { env });
     },
   }));
   context.subscriptions.push(commands.registerCommand("powershellLsp.openSession", async () => {
@@ -43,16 +46,17 @@ export async function activate(context: ExtensionContext): Promise<void> {
     let created = false;
     if (!session) {
       const pipeName = `pow-lsp-${randomUUID().replaceAll("-", "")}`;
-      const debugPipe = `pow-lsp-dap-${randomUUID().replaceAll("-", "")}`;
+      // macOS includes the temporary directory and CoreFxPipe_ prefix in its socket path limit.
+      const debugPipe = `pow-dap-${randomUUID().replaceAll("-", "")}`;
       const secret = randomUUID().replaceAll("-", "");
-      const editorPipe = `pow-lsp-editor-${randomUUID().replaceAll("-", "")}`;
+      const editorPipe = `pow-ed-${randomUUID().replaceAll("-", "")}`;
       const editorToken = randomBytes(32);
       // Only a verifier, not the terminal's credential, may appear in LSP traces.
       const editorTokenHash = createHash("sha256").update(editorToken).digest("hex");
       const loadProfiles = workspace.getConfiguration("powershellLsp").get("loadTerminalProfiles", true);
       const terminal = window.createTerminal({
         name: "PowerShell LSP",
-        shellPath: process.env.POWERSHELL_LSP_PWSH ?? "pwsh",
+        shellPath: executable ?? "pwsh",
         shellArgs: [
           "-NoLogo", ...(loadProfiles ? [] : ["-NoProfile"]), "-NoExit", "-CustomPipeName", debugPipe,
           "-File", join(dirname(serverPath(context)), "module", "Start-TerminalSession.ps1"),
@@ -97,7 +101,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
   }
 }
 
-async function startLanguageClient(context: ExtensionContext): Promise<void> {
+async function startLanguageClient(context: ExtensionContext, env: NodeJS.ProcessEnv): Promise<void> {
   if (client) {
     return;
   }
@@ -117,7 +121,7 @@ async function startLanguageClient(context: ExtensionContext): Promise<void> {
     const pending: LanguageClient = new LanguageClient(
       "nativePowerShell",
       "PowerShell LSP",
-      { command: serverPath(context) },
+      { command: serverPath(context), options: { env } },
       {
         documentSelector: [{ language: "powershell", scheme: "file" }, { language: "powershell", scheme: "untitled" }],
         initializationOptions: {

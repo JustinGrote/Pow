@@ -16,6 +16,16 @@
   "contributes": {
     "commands": [
       {
+        "command": "powershellLsp.installPowerShell",
+        "title": "Install PowerShell",
+        "category": "Pow"
+      },
+      {
+        "command": "powershellLsp.selectPowerShell",
+        "title": "Select PowerShell",
+        "category": "Pow"
+      },
+      {
         "command": "powershellLsp.openSession",
         "title": "PowerShell LSP: Open Shared Terminal",
         "enablement": "isWorkspaceTrusted"

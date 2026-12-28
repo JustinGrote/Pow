@@ -1,6 +1,10 @@
 # PowerShell LSP for VS Code
 
-Open a `.ps1`, `.psm1`, or `.psd1` file to start the language server. Opening other languages does not start it. Use PowerShell 7.4 or newer with `pwsh` on the extension host's `PATH`. If the official PowerShell extension is enabled, disable one extension in the workspace so only one language server runs.
+Open a `.ps1`, `.psm1`, or `.psd1` file to start the language server. Opening other languages does not start it. Pow needs PowerShell 7.4 or newer. If the official PowerShell extension is enabled, disable one extension in the workspace so only one language server runs.
+
+Run **Pow: Install PowerShell**, or open the PowerShell language status menu (`{}` in the status bar) and choose **Select or Install PowerShell**. **Stable**, **LTS**, and **Preview** at the top use the versions in [PowerShell's official release metadata](https://raw.githubusercontent.com/PowerShell/PowerShell/refs/heads/master/tools/metadata.json). You can also pick a specific stable version. Pow requires PowerShell 7.4+ and a matching archive for the extension host's OS and architecture. It verifies the download and extracts the official ZIP (Windows) or tarball (macOS and Linux) into extension storage without changing `PATH` or requiring administrator privileges. Extraction uses the host's built-in `tar`.
+
+Use **Pow: Select PowerShell** or the same language status menu to switch between downloaded versions, PowerShell executables found on `PATH` or in standard install directories, and the default (`POWERSHELL_LSP_PWSH`, if set, otherwise `pwsh` on `PATH`). Select local PowerShell 7.4 or newer. **Use and Reload** applies the selection to language features, debugging, and new shared terminals, and remembers it across window reloads. In a remote window, these actions use the remote extension host.
 
 The extension provides syntax diagnostics, function outlines, folding, expand selection, semantic highlighting (including statement labels, when supported by the theme), and navigation and completion for simple calls to functions in the same unsaved or saved document.
 
@@ -40,7 +44,7 @@ With inline suggestions enabled, type a unique prefix of a function defined in t
 
 When a client advertises `completionList.itemDefaults` with `editRange`, a completion result with multiple suggestions shares one replacement range if all the edits use it. Other results keep their per-item edits.
 
-In a trusted workspace, the first completion request starts a separate PowerShell process without profiles. PowerShell's completion API uses the current buffer, including unsaved edits, to suggest variables, members after `.`, commands and properties in pipelines, parameters, and paths relative to the file. Set `powershellLsp.enableIsolatedCompletion` to `false` to disable this background process.
+In a trusted workspace, the first completion request starts a separate PowerShell process without profiles. That request allows extra time for the process to start and discover commands. PowerShell's completion API uses the current buffer, including unsaved edits, to suggest variables, members after `.`, commands and properties in pipelines, parameters, and paths relative to the file. Set `powershellLsp.enableIsolatedCompletion` to `false` to disable this background process.
 
 Run **PowerShell LSP: Open Shared Terminal** to complete from the terminal instead. Define a function or variable at its prompt, then trigger suggestions in a PowerShell editor. While the terminal is busy, the editor falls back to document-local suggestions rather than using a different runspace. Closing the terminal restores the background mode if enabled.
 
