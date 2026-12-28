@@ -14,13 +14,13 @@ if (($Filter -and $Suite -ne 'Server') -or ($CodeVersion -and $Suite -ne 'VSCode
 }
 
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
-$hostName = if ($IsWindows) { 'powershell-lsp.exe' } else { 'powershell-lsp' }
+$hostName = if ($IsWindows) { 'pow.exe' } else { 'pow' }
 $server = Join-Path $root "artifacts/server/$hostName"
 $sarif = '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
 $headless = $IsLinux -and -not $env:DISPLAY -and -not $env:WAYLAND_DISPLAY
 $originalDirectory = [Environment]::CurrentDirectory
 $originalEnv = @{}
-foreach ($name in 'POWERSHELL_LSP_SERVER', 'POWERSHELL_LSP_TEST_SERVER', 'XDG_RUNTIME_DIR', 'TMPDIR', 'TMP', 'TEMP') {
+foreach ($name in 'POW_SERVER', 'POW_TEST_SERVER', 'XDG_RUNTIME_DIR', 'TMPDIR', 'TMP', 'TEMP') {
     $originalEnv[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 
@@ -29,15 +29,15 @@ try {
     [Environment]::CurrentDirectory = $root
     if ($Suite -eq 'Server') {
         dotnet publish src/PowerShellLsp -c Release -o artifacts/server $sarif
-        dotnet publish src/DebugWorker -c Release -o artifacts/server/module/lib $sarif
+        dotnet publish src/Pow -c Release -o artifacts/server/module/lib $sarif
         # Restore before changing temp paths so NuGet can coordinate its shared package cache.
         dotnet restore tests/PowerShellLsp.Tests
-    } elseif ($env:POWERSHELL_LSP_TEST_VSIX) {
-        if ($env:POWERSHELL_LSP_SERVER) {
-            throw 'Unset POWERSHELL_LSP_SERVER when testing the installed VSIX.'
+    } elseif ($env:POW_TEST_VSIX) {
+        if ($env:POW_SERVER) {
+            throw 'Unset POW_SERVER when testing the installed VSIX.'
         }
     } else {
-        $env:POWERSHELL_LSP_SERVER = (Resolve-Path -LiteralPath $server).Path
+        $env:POW_SERVER = (Resolve-Path -LiteralPath $server).Path
         bun run --cwd editors/vscode build
     }
 
@@ -58,7 +58,7 @@ try {
         }
 
         if ($Suite -eq 'Server') {
-            $env:POWERSHELL_LSP_TEST_SERVER = $server
+            $env:POW_TEST_SERVER = $server
             $testArgs = if ($Filter) { '--filter', $Filter }
             dotnet test tests/PowerShellLsp.Tests --no-restore $sarif @testArgs
             if (-not $Filter) {

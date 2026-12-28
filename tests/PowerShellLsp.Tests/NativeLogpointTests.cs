@@ -128,20 +128,22 @@ public sealed partial class NativeServerTests
     private static Process StartSharedDebugTerminal(out string endpoint)
     {
         endpoint = $"pow-lsp-dap-{Guid.NewGuid():N}";
-        var executable = Environment.GetEnvironmentVariable("POWERSHELL_LSP_TEST_SERVER");
-        Assert.False(string.IsNullOrEmpty(executable), "Set POWERSHELL_LSP_TEST_SERVER to the published native executable.");
-        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("POWERSHELL_LSP_PWSH") ?? "pwsh")
+        var executable = Environment.GetEnvironmentVariable("POW_TEST_SERVER");
+        Assert.False(string.IsNullOrEmpty(executable), "Set POW_TEST_SERVER to the published native executable.");
+        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("POW_PWSH") ?? "pwsh")
         {
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
         };
-        foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-NoExit", "-CustomPipeName", endpoint, "-File",
-            Path.Combine(Path.GetDirectoryName(executable)!, "module", "Start-TerminalSession.ps1") })
+        var manifest = Path.Combine(Path.GetDirectoryName(executable)!, "module", "Pow.psd1").Replace("'", "''");
+        var command = $"$ErrorActionPreference = 'Stop'; Import-Module -Name '{manifest}'; Start-TerminalSession";
+        foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-NoExit", "-CustomPipeName", endpoint,
+            "-Command", command })
             start.ArgumentList.Add(argument);
-        start.Environment["POWERSHELL_LSP_SESSION_PIPE"] = $"pow-lsp-{Guid.NewGuid():N}";
-        start.Environment["POWERSHELL_LSP_SESSION_SECRET"] = Guid.NewGuid().ToString("N");
+        start.Environment["POW_SESSION_PIPE"] = $"pow-lsp-{Guid.NewGuid():N}";
+        start.Environment["POW_SESSION_SECRET"] = Guid.NewGuid().ToString("N");
         var process = Process.Start(start)!;
         process.BeginErrorReadLine();
         return process;
@@ -151,7 +153,7 @@ public sealed partial class NativeServerTests
     {
         if (endpoint is null)
             return new NativeServer(dap: true);
-        const string variable = "POWERSHELL_LSP_DAP_PIPE";
+        const string variable = "POW_DAP_PIPE";
         var previous = Environment.GetEnvironmentVariable(variable);
         try
         {

@@ -19,7 +19,7 @@ local function request(session, command, params)
 end
 
 local function run()
-  local scratch = assert(vim.env.POWERSHELL_LSP_NVIM_TEST_ROOT, 'Run this test through terminal.sh')
+  local scratch = assert(vim.env.POW_NVIM_TEST_ROOT, 'Run this test through terminal.sh')
   assert(vim.fn.stdpath('state') == scratch .. '/state/nvim', 'Refusing to use non-test Neovim state')
   local repo = vim.fn.getcwd()
   vim.opt.runtimepath:prepend(repo .. '/editors/neovim')
@@ -71,7 +71,7 @@ local function run()
   local term = vim.api.nvim_get_current_buf()
   assert(vim.bo[term].buftype == 'terminal' and not package.loaded.dap)
   local job = vim.bo[term].channel
-  assert(job > 0 and not vim.env.POWERSHELL_LSP_SESSION_SECRET and not vim.env.POWERSHELL_LSP_DAP_PIPE)
+  assert(job > 0 and not vim.env.POW_SESSION_SECRET and not vim.env.POW_DAP_PIPE)
   local function send(command)
     vim.api.nvim_chan_send(job, command .. '\r')
   end
@@ -100,7 +100,7 @@ local function run()
 
   dap = require('dap')
   local stopped
-  dap.listeners.after.event_stopped['powershell-lsp-test'] = function(session, event)
+  dap.listeners.after.event_stopped['pow-test'] = function(session, event)
     if event.reason == 'breakpoint' then stopped = session end
   end
   vim.api.nvim_set_current_win(probe_win)

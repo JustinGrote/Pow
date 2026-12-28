@@ -17,10 +17,10 @@ suite("PowerShell in VS Code", () => {
         !process.env.GITHUB_ENTERPRISE_TOKEN && !process.env.GH_ENTERPRISE_TOKEN,
       "The test host must not inherit GitHub credentials",
     );
-    const extension = extensions.getExtension("powershell-lsp.native-powershell-lsp");
+    const extension = extensions.getExtension("pow.pow");
     assert.ok(extension);
-    if (process.env.POWERSHELL_LSP_TEST_VSIX) {
-      assert.equal(process.env.POWERSHELL_LSP_SERVER, undefined);
+    if (process.env.POW_TEST_VSIX) {
+      assert.equal(process.env.POW_SERVER, undefined);
       assert.ok(extension.extensionPath.includes(".vscode-test"), `Expected installed extension: ${extension.extensionPath}`);
     }
     assert.equal(extension.isActive, false);
@@ -32,8 +32,8 @@ suite("PowerShell in VS Code", () => {
     await initialDiagnostics;
     const firstDiagnosticMs = performance.now() - opening;
     assert.equal(extension.isActive, true);
-    if (process.env.POWERSHELL_LSP_TEST_TIMINGS === "1") {
-      console.log(`[powershell-lsp-benchmark] open-to-diagnostic-ms=${firstDiagnosticMs.toFixed(2)}`);
+    if (process.env.POW_TEST_TIMINGS === "1") {
+      console.log(`[pow-benchmark] open-to-diagnostic-ms=${firstDiagnosticMs.toFixed(2)}`);
     }
 
     const [diagnostic] = languages.getDiagnostics(document.uri);
@@ -121,7 +121,7 @@ suite("PowerShell in VS Code", () => {
     try {
       await reported;
       const [diagnostic] = languages.getDiagnostics(document.uri);
-      assert.equal(diagnostic.source, "PowerShell LSP");
+      assert.equal(diagnostic.source, "Pow");
       assert.equal(diagnostic.severity, DiagnosticSeverity.Information);
       assert.match(diagnostic.message, /Static analysis was skipped/);
       assert.deepEqual(await commands.executeCommand<DocumentSymbol[]>(
@@ -310,7 +310,7 @@ suite("PowerShell in VS Code", () => {
       let lens: CodeLens | undefined;
       await eventually(async () => {
         const lenses = await commands.executeCommand<CodeLens[]>("vscode.executeCodeLensProvider", document.uri);
-        lens = lenses.find(item => item.command?.command === "powershellLsp.showFirstCall");
+        lens = lenses.find(item => item.command?.command === "pow.showFirstCall");
         return lens !== undefined;
       }, "The editor did not register the PowerShell code lens");
       assert.equal(lens?.range.start.line, 0);
@@ -326,7 +326,7 @@ suite("PowerShell in VS Code", () => {
   });
 
   test("opens a linked PowerShell dependency from a saved script", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "powershell-lsp-links-"));
+    const directory = await mkdtemp(join(tmpdir(), "pow-links-"));
     const script = Uri.file(join(directory, "consumer.ps1"));
     const dependency = Uri.file(join(directory, "other script.ps1"));
     try {
@@ -348,7 +348,7 @@ suite("PowerShell in VS Code", () => {
   });
 
   test("opens a function from an explicit dot-source and finds the calling script", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "powershell-lsp-import-"));
+    const directory = await mkdtemp(join(tmpdir(), "pow-import-"));
     const caller = Uri.file(join(directory, "caller.ps1"));
     const dependency = Uri.file(join(directory, "library.ps1"));
     try {
@@ -500,7 +500,7 @@ suite("PowerShell in VS Code", () => {
     await window.showTextDocument(document);
     try {
       assert.ok(!workspace.textDocuments.some(open => open.uri.toString() === target.toString()));
-      const extension = extensions.getExtension("powershell-lsp.native-powershell-lsp");
+      const extension = extensions.getExtension("pow.pow");
       assert.ok(extension);
       await extension.activate();
       const symbols = await commands.executeCommand<SymbolInformation[]>(
@@ -604,7 +604,7 @@ suite("PowerShell in VS Code", () => {
     const editor = await window.showTextDocument(document);
     try {
       await configuration.update("formatOnType", true, true, true);
-      const extension = extensions.getExtension("powershell-lsp.native-powershell-lsp");
+      const extension = extensions.getExtension("pow.pow");
       assert.ok(extension);
       await extension.activate();
       editor.options = { insertSpaces: true, tabSize: 2 };
@@ -634,7 +634,7 @@ suite("PowerShell in VS Code", () => {
     let timeout: ReturnType<typeof setTimeout>;
     const stopped = new Promise<DebugSession>((resolve, reject) => {
       timeout = setTimeout(() => reject(new Error(`No PowerShell breakpoint stop: ${messages.join(", ")}`)), 10_000);
-      tracker = debug.registerDebugAdapterTrackerFactory("powershell-lsp", {
+      tracker = debug.registerDebugAdapterTrackerFactory("pow", {
         createDebugAdapterTracker(session) {
           return {
             onWillReceiveMessage(message) {
@@ -658,7 +658,7 @@ suite("PowerShell in VS Code", () => {
     try {
       const [, stoppedSession] = await Promise.all([
         debug.startDebugging(workspace.workspaceFolders?.[0], {
-          type: "powershell-lsp", request: "launch", name: "Test PowerShell", script: script.fsPath,
+          type: "pow", request: "launch", name: "Test PowerShell", script: script.fsPath,
         }).then(started => assert.ok(started)),
         stopped,
       ]);
@@ -747,7 +747,7 @@ suite("PowerShell in VS Code", () => {
     const output: string[] = [];
     let noDebug: unknown;
     let session: DebugSession | undefined;
-    const tracker = debug.registerDebugAdapterTrackerFactory("powershell-lsp", {
+    const tracker = debug.registerDebugAdapterTrackerFactory("pow", {
       createDebugAdapterTracker(started) {
         session = started;
         return {
@@ -771,7 +771,7 @@ suite("PowerShell in VS Code", () => {
     debug.addBreakpoints([breakpoint]);
     try {
       assert.ok(await debug.startDebugging(fixture, {
-        type: "powershell-lsp", request: "launch", name: "Run Saved PowerShell Script", script: script.fsPath,
+        type: "pow", request: "launch", name: "Run Saved PowerShell Script", script: script.fsPath,
         args: ["-Name; Write-Output unexpected", ""],
       }, { noDebug: true }));
       await eventually(() => events.includes("terminated") || events.includes("stopped"),
@@ -790,7 +790,7 @@ suite("PowerShell in VS Code", () => {
   });
 
   test("stops at a function breakpoint and pages its call stack", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "powershell-lsp-function-breakpoint-"));
+    const directory = await mkdtemp(join(tmpdir(), "pow-function-breakpoint-"));
     const path = join(directory, "function-breakpoint.ps1");
     const breakpoint = new FunctionBreakpoint("get-debugexample");
     const name = "PowerShell function breakpoint";
@@ -798,7 +798,7 @@ suite("PowerShell in VS Code", () => {
     let verified = false;
     let stopped = false;
     let terminated = false;
-    const tracker = debug.registerDebugAdapterTrackerFactory("powershell-lsp", {
+    const tracker = debug.registerDebugAdapterTrackerFactory("pow", {
       createDebugAdapterTracker(candidate) {
         if (candidate.name !== name) {
           return undefined;
@@ -821,7 +821,7 @@ suite("PowerShell in VS Code", () => {
       await writeFile(path, "function Get-DebugExample { 'called' }\n$marker = 'before call'\nGet-DebugExample\n");
       debug.addBreakpoints([breakpoint]);
       assert.ok(await debug.startDebugging(workspace.workspaceFolders?.[0], {
-        type: "powershell-lsp", request: "launch", name, script: path,
+        type: "pow", request: "launch", name, script: path,
       }));
       await eventually(() => stopped || terminated, "The function breakpoint did not stop the PowerShell script");
       assert.ok(verified && stopped && session, "The requested function breakpoint was not verified and hit");
@@ -848,14 +848,14 @@ suite("PowerShell in VS Code", () => {
   });
 
   test("interpolates a PowerShell logpoint without stopping the script", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "powershell-lsp-logpoint-"));
+    const directory = await mkdtemp(join(tmpdir(), "pow-logpoint-"));
     const script = Uri.file(join(directory, "logpoint.ps1"));
     const point = new SourceBreakpoint(new Location(script, new Position(1, 0)), true,
       undefined, undefined, "count={$count + 1}");
     const messages: string[] = [];
     const output: string[] = [];
     let session: DebugSession | undefined;
-    const tracker = debug.registerDebugAdapterTrackerFactory("powershell-lsp", {
+    const tracker = debug.registerDebugAdapterTrackerFactory("pow", {
       createDebugAdapterTracker(started) {
         session = started;
         return {
@@ -873,7 +873,7 @@ suite("PowerShell in VS Code", () => {
       await writeFile(script.fsPath, "foreach ($count in 1..2) {\n  $copy = $count\n}\n");
       debug.addBreakpoints([point]);
       assert.ok(await debug.startDebugging(workspace.workspaceFolders?.[0], {
-        type: "powershell-lsp", request: "launch", name: "Test PowerShell Logpoint", script: script.fsPath,
+        type: "pow", request: "launch", name: "Test PowerShell Logpoint", script: script.fsPath,
       }));
       await eventually(() => messages.includes("terminated") || messages.includes("stopped"),
         `PowerShell did not complete the logpoint script: ${messages}`);
@@ -891,7 +891,7 @@ suite("PowerShell in VS Code", () => {
   });
 
   test("passes literal arguments and edits standalone breakpoints while running and paused", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "powershell-lsp-pause-"));
+    const directory = await mkdtemp(join(tmpdir(), "pow-pause-"));
     const script = Uri.file(join(directory, "pause.ps1"));
     const ready = join(directory, "ready");
     const release = join(directory, "release");
@@ -899,7 +899,7 @@ suite("PowerShell in VS Code", () => {
     const original = new SourceBreakpoint(new Location(script, new Position(3, 0)));
     const events: string[] = [];
     let session: DebugSession | undefined;
-    const tracker = debug.registerDebugAdapterTrackerFactory("powershell-lsp", {
+    const tracker = debug.registerDebugAdapterTrackerFactory("pow", {
       createDebugAdapterTracker(started) {
         session = started;
         return {
@@ -920,7 +920,7 @@ suite("PowerShell in VS Code", () => {
         `[IO.File]::WriteAllText(${quote(finished)}, "$($afterLoop):$(@(Get-PSBreakpoint).Count)")\n`);
       debug.addBreakpoints([original]);
       assert.ok(await debug.startDebugging(workspace.workspaceFolders?.[0], {
-        type: "powershell-lsp", request: "launch", name: "Pause Running PowerShell", script: script.fsPath,
+        type: "pow", request: "launch", name: "Pause Running PowerShell", script: script.fsPath,
         args: ["name with spaces; literal", "", "-NotAParameter"],
       }));
       await eventually(() => existsSync(ready), `PowerShell did not reach the running loop: ${events}`);
@@ -970,10 +970,10 @@ suite("PowerShell in VS Code", () => {
   });
 
   test("uses isolated completion, prioritizes the shared terminal, and falls back while busy", async () => {
-    const configuration = workspace.getConfiguration("powershellLsp");
+    const configuration = workspace.getConfiguration("pow");
     const previous = configuration.inspect<boolean>("loadTerminalProfiles")?.globalValue;
     await configuration.update("loadTerminalProfiles", false, true);
-    const directory = await mkdtemp(join(tmpdir(), "powershell-lsp-test-"));
+    const directory = await mkdtemp(join(tmpdir(), "pow-test-"));
     const document = await workspace.openTextDocument({
       language: "powershell",
       content: "function Get-LspExampleStatic {}\nGet-LspEx\n$LspExampleV\nWrite-Outp\n",
@@ -993,7 +993,7 @@ suite("PowerShell in VS Code", () => {
         item => item.label === "Write-Output" && item.detail === "Isolated PowerShell",
       ));
       const opening = performance.now();
-      terminal = await commands.executeCommand<Terminal>("powershellLsp.openSession");
+      terminal = await commands.executeCommand<Terminal>("pow.openSession");
       assert.ok(terminal);
       assert.ok(await terminal.processId, `No PowerShell terminal process: ${JSON.stringify(terminal.exitStatus)}`);
       await eventually(async () => (await complete(builtinPosition)).some(
@@ -1022,7 +1022,7 @@ suite("PowerShell in VS Code", () => {
       const liveCompletionMs = performance.now() - completing;
       assert.ok(variables.some(item => item.detail === "PowerShell session" &&
         (item.insertText ?? item.label) === "$LspExampleVariable"), JSON.stringify(variables));
-      assert.equal(await commands.executeCommand<Terminal>("powershellLsp.openSession"), terminal);
+      assert.equal(await commands.executeCommand<Terminal>("pow.openSession"), terminal);
 
       const busy = join(directory, "busy");
       terminal.sendText(`[IO.File]::WriteAllText(${quote(busy)}, ''); Start-Sleep -Seconds 15`);
@@ -1057,9 +1057,9 @@ suite("PowerShell in VS Code", () => {
   });
 
   test("opens a literal relative file from the shared terminal with psEditor", async () => {
-    const configuration = workspace.getConfiguration("powershellLsp");
+    const configuration = workspace.getConfiguration("pow");
     const previous = configuration.inspect<boolean>("loadTerminalProfiles")?.globalValue;
-    const directory = await mkdtemp(join(tmpdir(), "powershell-lsp-pseditor-"));
+    const directory = await mkdtemp(join(tmpdir(), "pow-pseditor-"));
     const file = Uri.file(join(directory, "open[example].txt"));
     const ready = join(directory, "ready");
     const opened = join(directory, "open-result");
@@ -1068,9 +1068,9 @@ suite("PowerShell in VS Code", () => {
       await configuration.update("loadTerminalProfiles", false, true);
       await writeFile(file.fsPath, "Opened from PowerShell");
       const previousTerminals = new Set(window.terminals);
-      await commands.executeCommand("powershellLsp.openSession");
+      await commands.executeCommand("pow.openSession");
       await eventually(() => {
-        terminal = window.terminals.find(candidate => candidate.name === "PowerShell LSP" && !previousTerminals.has(candidate));
+        terminal = window.terminals.find(candidate => candidate.name === "Pow" && !previousTerminals.has(candidate));
         return terminal !== undefined;
       }, "The extension did not open a shared terminal");
       assert.ok(terminal);
@@ -1117,10 +1117,10 @@ suite("PowerShell in VS Code", () => {
   });
 
   test("attaches to the owned terminal, replaces breakpoints, and detaches without stopping the script", async () => {
-    const configuration = workspace.getConfiguration("powershellLsp");
+    const configuration = workspace.getConfiguration("pow");
     const previous = configuration.inspect<boolean>("loadTerminalProfiles")?.globalValue;
     await configuration.update("loadTerminalProfiles", false, true);
-    const directory = await mkdtemp(join(tmpdir(), "powershell-lsp-debug-"));
+    const directory = await mkdtemp(join(tmpdir(), "pow-debug-"));
     const script = Uri.file(join(directory, "shared[example].ps1"));
     const ready = join(directory, "ready");
     const waiting = join(directory, "waiting");
@@ -1142,7 +1142,7 @@ suite("PowerShell in VS Code", () => {
     let session: DebugSession | undefined;
     let configuredAt: number | undefined;
     let firstStopAt: number | undefined;
-    const tracker = debug.registerDebugAdapterTrackerFactory("powershell-lsp", {
+    const tracker = debug.registerDebugAdapterTrackerFactory("pow", {
       createDebugAdapterTracker(attached) {
         session = attached;
         return {
@@ -1170,9 +1170,9 @@ suite("PowerShell in VS Code", () => {
         `[IO.File]::WriteAllText(${quote(finished)}, $copy)\nWrite-Output $copy\n`);
       const document = await workspace.openTextDocument(script);
       await window.showTextDocument(document);
-      await commands.executeCommand("powershellLsp.openSession");
+      await commands.executeCommand("pow.openSession");
       await eventually(() => {
-        terminal = window.terminals.find(candidate => candidate.name === "PowerShell LSP");
+        terminal = window.terminals.find(candidate => candidate.name === "Pow");
         return terminal !== undefined;
       }, "The extension did not open a shared terminal");
       assert.ok(terminal, "The shared terminal closed during startup");
@@ -1189,7 +1189,7 @@ suite("PowerShell in VS Code", () => {
       debug.addBreakpoints(breakpoints);
       const attaching = performance.now();
       assert.ok(await debug.startDebugging(workspace.workspaceFolders?.[0], {
-        type: "powershell-lsp", request: "attach", name: "Test Shared PowerShell Terminal",
+        type: "pow", request: "attach", name: "Test Shared PowerShell Terminal",
       }));
       await eventually(() => messages.includes("configurationDone: ok"), `Could not configure attach: ${messages}`);
       assert.ok(configuredAt !== undefined);
@@ -1255,7 +1255,7 @@ suite("PowerShell in VS Code", () => {
 
       messages.length = 0;
       assert.ok(await debug.startDebugging(workspace.workspaceFolders?.[0], {
-        type: "powershell-lsp", request: "attach", name: "Reattach to Shared PowerShell Terminal",
+        type: "pow", request: "attach", name: "Reattach to Shared PowerShell Terminal",
       }));
       await eventually(() => messages.includes("configurationDone: ok"), "The debugger could not reattach after disconnect");
       terminal.dispose();
@@ -1277,8 +1277,8 @@ suite("PowerShell in VS Code", () => {
 });
 
 function logSharedTiming(name: string, elapsed: number): void {
-  if (process.env.POWERSHELL_LSP_TEST_TIMINGS === "1") {
-    console.log(`[powershell-lsp-benchmark] ${name}=${elapsed.toFixed(2)}`);
+  if (process.env.POW_TEST_TIMINGS === "1") {
+    console.log(`[pow-benchmark] ${name}=${elapsed.toFixed(2)}`);
   }
 }
 

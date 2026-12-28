@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/DebugWorker/DebugWorker.csproj" />
     <Project Path="src/PowerShellLsp/PowerShellLsp.csproj" />
+    <Project Path="src/Pow/Pow.csproj" />
     <Project Path="src/WorkerProtocol/WorkerProtocol.csproj" />
   </Folder>
 </Solution>

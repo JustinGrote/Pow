@@ -7,7 +7,7 @@ if (args is ["dap"])
 
 if (args is not ([] or ["lsp"]))
 {
-    Console.Error.WriteLine("Usage: powershell-lsp [lsp|dap]");
+    Console.Error.WriteLine("Usage: pow [lsp|dap]");
     return 2;
 }
 
@@ -25,7 +25,7 @@ static async Task<int> RunLspAsync()
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         },
     };
-    await using var worker = new PowerShellWorker("Start-StaticWorker.ps1", TimeSpan.FromSeconds(15));
+    await using var worker = new PowerShellWorker("Start-StaticWorker", TimeSpan.FromSeconds(15));
     await using var isolatedCompletion = new IsolatedCompletionClient();
     using var rpc = new JsonRpc(new HeaderDelimitedMessageHandler(
         Console.OpenStandardOutput(), Console.OpenStandardInput(), formatter));

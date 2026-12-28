@@ -8,7 +8,7 @@ public sealed partial class NativeServerTests
     [InlineData(true)]
     public async Task StackTracePagesStoppedFramesWithoutChangingFrameIds(bool attach)
     {
-        var directory = Directory.CreateTempSubdirectory("powershell-lsp-stack-trace-");
+        var directory = Directory.CreateTempSubdirectory("pow-stack-trace-");
         var script = Path.Combine(directory.FullName, "nested.ps1");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         Process? terminal = null;

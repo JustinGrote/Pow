@@ -68,16 +68,16 @@ jobs:
           $executable = Join-Path $directory $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })
           $actualVersion = & $executable -NoLogo -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
           if ($actualVersion -cne $version) { throw "Expected PowerShell $version, got $actualVersion." }
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value "POWERSHELL_LSP_PWSH=$executable"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "POW_PWSH=$executable"
       - name: Publish native host and module
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           dotnet publish src/PowerShellLsp -c Release -o artifacts/server '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
-          dotnet publish src/DebugWorker -c Release -o artifacts/server/module/lib '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
+          dotnet publish src/Pow -c Release -o artifacts/server/module/lib '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
       - name: Run tests against the published host
         run: |
-          $hostName = if ($IsWindows) { 'powershell-lsp.exe' } else { 'powershell-lsp' }
-          $env:POWERSHELL_LSP_TEST_SERVER = (Resolve-Path "./artifacts/server/$hostName").Path
+          $hostName = if ($IsWindows) { 'pow.exe' } else { 'pow' }
+          $env:POW_TEST_SERVER = (Resolve-Path "./artifacts/server/$hostName").Path
           dotnet test tests/PowerShellLsp.Tests '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
       - name: Run PowerShell unit tests
         run: |
@@ -86,7 +86,7 @@ jobs:
           $module = Join-Path $env:RUNNER_TEMP 'Pester.5.7.1'
           Invoke-WebRequest https://cdn.powershellgallery.com/packages/pester.5.7.1.nupkg -OutFile $package
           [IO.Compression.ZipFile]::ExtractToDirectory($package, $module)
-          & $env:POWERSHELL_LSP_PWSH -NoProfile -Command {
+          & $env:POW_PWSH -NoProfile -Command {
             $module = Join-Path $env:RUNNER_TEMP 'Pester.5.7.1'
             Import-Module (Join-Path $module 'Pester.psd1') -ErrorAction Stop
             Invoke-Pester -Configuration @{ Run = @{ Path = './tests/PowerShellLsp.Module.Tests.ps1'; Exit = $true } }
@@ -100,12 +100,13 @@ jobs:
       - name: Run acceptance against the installed VS Code extension
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $env:POWERSHELL_LSP_TEST_VSIX = (Resolve-Path ./artifacts/vscode/*.vsix).Path
+          $env:POW_TEST_VSIX = (Resolve-Path ./artifacts/vscode/*.vsix).Path
           pwsh -NoProfile -File scripts/Test-Worktree.ps1 -Suite VSCode -CodeVersion 1.151.1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: vscode-${{ matrix.os }}-pwsh-${{ matrix.powershell.version }}
           path: artifacts/vscode/*.vsix
+          archive: false
           if-no-files-found: error
       - name: Preserve compiler diagnostics
         if: always()

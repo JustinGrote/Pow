@@ -1,7 +1,7 @@
 local M = {}
 local sessions = {}
 local completion_method = 'powershell/setCompletionSession'
-local adapter_name = 'powershell-lsp-terminal'
+local adapter_name = 'pow-terminal'
 
 local function local_path(path)
   if type(path) ~= 'string' or path:find('%c')
@@ -34,10 +34,10 @@ local function workspace()
     and local_path(vim.uri_to_fname(folder)) == root,
     'This script must belong to a local PowerShell LSP workspace with one root')
 
-  local server = executable(vim.env.POWERSHELL_LSP_SERVER or 'powershell-lsp')
+  local server = executable(vim.env.POW_SERVER or 'pow')
   local cmd = client.config.cmd
   assert(server and type(cmd) == 'table' and #cmd == 1 and executable(cmd[1]) == server,
-    'The shared terminal requires the local powershell-lsp executable')
+    'The shared terminal requires the local pow executable')
   return client, root, server, buf
 end
 
@@ -113,10 +113,12 @@ function M.open()
     return current.buf
   end
 
-  local script = vim.fs.joinpath(vim.fs.dirname(server), 'module', 'Start-TerminalSession.ps1')
-  assert((vim.uv.fs_stat(script) or {}).type == 'file', 'Cannot find the PowerShell LSP terminal script next to the server')
+  local manifest = vim.fs.joinpath(vim.fs.dirname(server), 'module', 'Pow.psd1')
+  assert((vim.uv.fs_stat(manifest) or {}).type == 'file', 'Cannot find the Pow module next to the server')
+  local command = "$ErrorActionPreference = 'Stop'; Import-Module -Name '" ..
+    manifest:gsub("'", "''") .. "'; Start-TerminalSession"
   -- Keep the invoked name for wrapper symlinks such as Snap's pwsh.
-  local pwsh = vim.fn.exepath(vim.env.POWERSHELL_LSP_PWSH or 'pwsh')
+  local pwsh = vim.fn.exepath(vim.env.POW_PWSH or 'pwsh')
   assert(local_path(pwsh), 'Cannot find pwsh')
   local state_dir = local_path(vim.fn.stdpath('state'))
   assert(state_dir and not vim.fs.relpath(root, state_dir), 'Neovim trust state must be outside the workspace')
@@ -167,15 +169,15 @@ function M.open()
     assert(sessions[client.id] == session and trust_snapshot(trust_file, root) == trust,
       'Neovim directory trust changed before the terminal could start')
     local job = vim.fn.jobstart({
-      pwsh, '-NoLogo', '-NoProfile', '-NoExit', '-CustomPipeName', debug_pipe, '-File', script,
+      pwsh, '-NoLogo', '-NoProfile', '-NoExit', '-CustomPipeName', debug_pipe, '-Command', command,
     }, {
       term = true,
       cwd = root,
       env = {
-        POWERSHELL_LSP_SESSION_PIPE = pipe,
-        POWERSHELL_LSP_SESSION_SECRET = secret,
-        POWERSHELL_LSP_EDITOR_PIPE = '',
-        POWERSHELL_LSP_EDITOR_TOKEN = '',
+        POW_SESSION_PIPE = pipe,
+        POW_SESSION_SECRET = secret,
+        POW_EDITOR_PIPE = '',
+        POW_EDITOR_TOKEN = '',
       },
       on_exit = function(_, code)
         if sessions[client.id] == session then
@@ -203,7 +205,7 @@ local function attach_adapter(callback, config)
   assert(config.clientId == client.id, 'Attach from the PowerShell workspace that owns this terminal')
   local session = assert(active(client, root, server), 'Run :PowerShellLspTerminal before attaching')
   local env = vim.fn.environ()
-  env.POWERSHELL_LSP_DAP_PIPE = session.debug_pipe
+  env.POW_DAP_PIPE = session.debug_pipe
   local entries = {}
   for key, value in pairs(env) do
     entries[#entries + 1] = key .. '=' .. value

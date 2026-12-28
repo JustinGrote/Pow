@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using Nerdbank.MessagePack;
 
-internal sealed class PowerShellWorker(string entryPoint, TimeSpan requestTimeout) : IAsyncDisposable
+internal sealed class PowerShellWorker(string command, TimeSpan requestTimeout) : IAsyncDisposable
 {
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly CancellationTokenSource lifetime = new();
@@ -19,7 +19,7 @@ internal sealed class PowerShellWorker(string entryPoint, TimeSpan requestTimeou
             if (process is null || process.HasExited)
             {
                 await StopAsync();
-                process = Start(entryPoint);
+                process = Start(command);
                 stderr = process.StandardError.BaseStream.CopyToAsync(Console.OpenStandardError());
             }
 
@@ -37,7 +37,7 @@ internal sealed class PowerShellWorker(string entryPoint, TimeSpan requestTimeou
             {
                 await StopAsync();
                 lifetime.Token.ThrowIfCancellationRequested();
-                throw new TimeoutException($"PowerShell worker {entryPoint} timed out.");
+                throw new TimeoutException($"PowerShell worker {command} timed out.");
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or MessagePackSerializationException)
             {
@@ -66,12 +66,12 @@ internal sealed class PowerShellWorker(string entryPoint, TimeSpan requestTimeou
         }
     }
 
-    internal static Process Start(string entryPoint)
+    internal static Process Start(string command)
     {
-        var executable = Environment.GetEnvironmentVariable("POWERSHELL_LSP_PWSH");
-        var script = Path.Combine(AppContext.BaseDirectory, "module", entryPoint);
-        if (!File.Exists(script))
-            throw new FileNotFoundException("The PowerShell module entry point is not installed.", script);
+        var executable = Environment.GetEnvironmentVariable("POW_PWSH");
+        var manifest = Path.Combine(AppContext.BaseDirectory, "module", "Pow.psd1");
+        if (!File.Exists(manifest))
+            throw new FileNotFoundException("The Pow PowerShell module is not installed.", manifest);
 
         var startInfo = new ProcessStartInfo(string.IsNullOrEmpty(executable) ? "pwsh" : executable)
         {
@@ -81,7 +81,9 @@ internal sealed class PowerShellWorker(string entryPoint, TimeSpan requestTimeou
             RedirectStandardError = true,
             WorkingDirectory = AppContext.BaseDirectory,
         };
-        foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-File", script })
+        string quotedManifest = manifest.Replace("'", "''");
+        string invocation = $"$ErrorActionPreference = 'Stop'; Import-Module -Name '{quotedManifest}'; {command}";
+        foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", invocation })
             startInfo.ArgumentList.Add(argument);
 
         return Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start the PowerShell worker.");

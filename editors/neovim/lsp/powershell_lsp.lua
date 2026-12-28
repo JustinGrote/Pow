@@ -1,5 +1,5 @@
 return {
-  cmd = { vim.env.POWERSHELL_LSP_SERVER or 'powershell-lsp' },
+  cmd = { vim.env.POW_SERVER or 'pow' },
   filetypes = { 'ps1' },
   root_markers = { '.git' },
 }

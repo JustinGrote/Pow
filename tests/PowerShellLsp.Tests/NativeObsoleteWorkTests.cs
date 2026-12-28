@@ -8,9 +8,9 @@ public sealed partial class NativeServerTests
         if (!OperatingSystem.IsLinux())
             return; // The benchmark's worker reply gate requires Linux and python3.
 
-        var path = Environment.GetEnvironmentVariable("POWERSHELL_LSP_TEST_SERVER");
-        Assert.False(string.IsNullOrEmpty(path), "Set POWERSHELL_LSP_TEST_SERVER to the published native executable.");
-        var pwsh = Environment.GetEnvironmentVariable("POWERSHELL_LSP_PWSH");
+        var path = Environment.GetEnvironmentVariable("POW_TEST_SERVER");
+        Assert.False(string.IsNullOrEmpty(path), "Set POW_TEST_SERVER to the published native executable.");
+        var pwsh = Environment.GetEnvironmentVariable("POW_PWSH");
         if (string.IsNullOrEmpty(pwsh))
             pwsh = "pwsh";
 

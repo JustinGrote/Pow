@@ -61,7 +61,7 @@ public sealed partial class NativeServerTests
         if (!OperatingSystem.IsLinux())
             return; // Hold a static worker reply using a shell script.
 
-        var directory = Directory.CreateTempSubdirectory("powershell-lsp-progress-worker-");
+        var directory = Directory.CreateTempSubdirectory("pow-progress-worker-");
         try
         {
             string worker = Path.Combine(directory.FullName, "worker");

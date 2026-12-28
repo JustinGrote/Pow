@@ -18,7 +18,7 @@ $abi = '0.6.0'
 $grammarRevision = [regex]::Match((Get-Content -LiteralPath $manifest -Raw), '(?m)^rev = "([a-f0-9]{40})"$').Groups[1].Value
 if (-not $grammarRevision) { throw 'The PowerShell grammar must be pinned in extension.toml.' }
 
-$scratch = [IO.Directory]::CreateTempSubdirectory('powershell-lsp-zed-')
+$scratch = [IO.Directory]::CreateTempSubdirectory('pow-zed-')
 try {
     $wit = (New-Item -ItemType Directory -Path (Join-Path $scratch.FullName 'wit')).FullName
     foreach ($interface in 'common', 'context-server', 'dap', 'extension', 'github', 'http-client', 'lsp', 'nodejs', 'platform', 'process', 'slash-command') {

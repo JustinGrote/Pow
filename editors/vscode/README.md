@@ -1,4 +1,4 @@
-# PowerShell LSP for VS Code
+# Pow for VS Code
 
 Open a `.ps1`, `.psm1`, or `.psd1` file to start the language server. Opening other languages does not start it. Use PowerShell 7.4 or newer with `pwsh` on the extension host's `PATH`. If the official PowerShell extension is enabled, disable one extension in the workspace so only one language server runs.
 
@@ -6,7 +6,7 @@ The extension provides syntax diagnostics, function outlines, folding, expand se
 
 Use the folding controls to collapse a multiline `<# ... #>` comment, including comment-based help. The opening and closing lines must not contain code next to the comment.
 
-To see syntax diagnostics for unopened workspace files in the Problems view, enable `"powershellLsp.workspaceDiagnostics": true` and run **Developer: Reload Window**. This startup setting is off by default. After you open a PowerShell buffer, VS Code can request a bounded scan of `.ps1`, `.psm1`, and `.psd1` workspace files. Unsaved buffers take precedence over disk; the scan does not run scripts, import referenced modules, or run analyzer rules.
+To see syntax diagnostics for unopened workspace files in the Problems view, enable `"pow.workspaceDiagnostics": true` and run **Developer: Reload Window**. This startup setting is off by default. After you open a PowerShell buffer, VS Code can request a bounded scan of `.ps1`, `.psm1`, and `.psd1` workspace files. Unsaved buffers take precedence over disk; the scan does not run scripts, import referenced modules, or run analyzer rules.
 
 Use Ctrl+click (Cmd+click on macOS) to open a linked dependency from a saved script. Links cover `. "$PSScriptRoot/file.ps1"` and `& "$PSScriptRoot/file.ps1"`. The server does not load the target or evaluate computed paths.
 
@@ -40,11 +40,11 @@ With inline suggestions enabled, type a unique prefix of a function defined in t
 
 When a client advertises `completionList.itemDefaults` with `editRange`, a completion result with multiple suggestions shares one replacement range if all the edits use it. Other results keep their per-item edits.
 
-In a trusted workspace, the first completion request starts a separate PowerShell process without profiles. It suggests installed commands, parameters, and paths relative to the file being edited. Set `powershellLsp.enableIsolatedCompletion` to `false` to disable this background process.
+In a trusted workspace, the first completion request starts a separate PowerShell process without profiles. It suggests installed commands, parameters, and paths relative to the file being edited. Set `pow.enableIsolatedCompletion` to `false` to disable this background process.
 
-Run **PowerShell LSP: Open Shared Terminal** to complete from the terminal instead. Define a function or variable at its prompt, then trigger suggestions in a PowerShell editor. While the terminal is busy, the editor falls back to document-local suggestions rather than using a different runspace. Closing the terminal restores the background mode if enabled.
+Run **Pow: Open Shared Terminal** to complete from the terminal instead. Define a function or variable at its prompt, then trigger suggestions in a PowerShell editor. While the terminal is busy, the editor falls back to document-local suggestions rather than using a different runspace. Closing the terminal restores the background mode if enabled.
 
-The shared terminal loads the normal PowerShell console profiles by default. Set `powershellLsp.loadTerminalProfiles` to `false` before opening it to skip them. PowerShell can load modules and run custom completers in either live mode. A slow completer can delay the terminal prompt even after the editor falls back to static suggestions. Restricted Mode never uses live completion.
+The shared terminal loads the normal PowerShell console profiles by default. Set `pow.loadTerminalProfiles` to `false` before opening it to skip them. PowerShell can load modules and run custom completers in either live mode. A slow completer can delay the terminal prompt even after the editor falls back to static suggestions. Restricted Mode never uses live completion.
 
 Run `$psEditor.Workspace.OpenFile('./example.ps1')` in the shared terminal to open an existing local file in VS Code. Paths are literal and relative to the terminal's current directory. Other `$psEditor` operations, network paths, and non-filesystem providers are not supported.
 
@@ -74,8 +74,8 @@ Use **Add Logpoint** with a message such as `count={$count + 1}` to write to the
 
 ## Debug in the shared terminal
 
-1. Run **PowerShell LSP: Open Shared Terminal** in a trusted workspace and wait for its prompt.
-2. Set line breakpoints in a saved script. Start **Attach to PowerShell Shared Terminal** in Run and Debug. If needed, add `{ "type": "powershell-lsp", "request": "attach", "name": "Attach to PowerShell Shared Terminal" }` to your launch configurations.
+1. Run **Pow: Open Shared Terminal** in a trusted workspace and wait for its prompt.
+2. Set line breakpoints in a saved script. Start **Attach to PowerShell Shared Terminal** in Run and Debug. If needed, add `{ "type": "pow", "request": "attach", "name": "Attach to PowerShell Shared Terminal" }` to your launch configurations.
 3. Run the script from the shared terminal. The debugger stops in that terminal's runspace, so the script can use functions and variables defined there.
 4. Choose **Disconnect** to resume a paused script and detach without closing the terminal. The adapter removes its own breakpoints and leaves any you set from PowerShell.
 

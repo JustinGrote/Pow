@@ -19,25 +19,25 @@ describe('PowerShell nvim-dap setup', function()
   it('adds one launch alongside user configurations and honors the server override', function()
     local existing = { type = 'other-adapter', name = 'Existing PowerShell launch' }
     dap.configurations.ps1 = { existing }
-    vim.env.POWERSHELL_LSP_SERVER = '/local/server override/powershell-lsp'
+    vim.env.POW_SERVER = '/local/server override/pow'
 
     plugin.setup_dap()
     plugin.setup_dap()
 
-    assert.equals(vim.env.POWERSHELL_LSP_SERVER, dap.adapters['powershell-lsp'].command)
-    assert.same({ 'dap' }, dap.adapters['powershell-lsp'].args)
+    assert.equals(vim.env.POW_SERVER, dap.adapters['pow'].command)
+    assert.same({ 'dap' }, dap.adapters['pow'].args)
     assert.equals(2, #dap.configurations.ps1)
     assert.equals(existing, dap.configurations.ps1[1])
-    assert.equals('powershell-lsp', dap.configurations.ps1[2].type)
+    assert.equals('pow', dap.configurations.ps1[2].type)
   end)
 
   it('does not replace a user-supplied PowerShell adapter or add a launch to it', function()
     local custom = { type = 'server', port = 48100 }
-    dap.adapters['powershell-lsp'] = custom
+    dap.adapters['pow'] = custom
 
     plugin.setup_dap()
 
-    assert.equals(custom, dap.adapters['powershell-lsp'])
+    assert.equals(custom, dap.adapters['pow'])
     assert.is_nil(dap.configurations.ps1)
   end)
 end)

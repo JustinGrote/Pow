@@ -10,7 +10,7 @@ internal sealed class DebugAdapter
     private readonly Stream output = Console.OpenStandardOutput();
     private readonly Dictionary<int, string> pending = [];
     private readonly CancellationTokenSource lifetime = new();
-    private readonly string? terminalPipe = Environment.GetEnvironmentVariable("POWERSHELL_LSP_DAP_PIPE");
+    private readonly string? terminalPipe = Environment.GetEnvironmentVariable("POW_DAP_PIPE");
     private Process? worker;
     private Task? stderr;
     private int sequence;
@@ -143,7 +143,7 @@ internal sealed class DebugAdapter
                     return true;
                 case "attach":
                     if (!DebugProtocol.IsTerminalPipeName(terminalPipe))
-                        throw new InvalidDataException("Open a PowerShell LSP shared terminal before attaching.");
+                        throw new InvalidDataException("Open a Pow shared terminal before attaching.");
                     StartWorker();
                     sharedTerminal = true;
                     await ForwardAsync(new(id, name, TerminalPipe: terminalPipe));
@@ -223,7 +223,7 @@ internal sealed class DebugAdapter
     {
         if (worker is not null)
             throw new InvalidDataException("A PowerShell debug session already exists.");
-        worker = PowerShellWorker.Start("Start-DebugWorker.ps1");
+        worker = PowerShellWorker.Start("Start-DebugWorker");
         stderr = worker.StandardError.BaseStream.CopyToAsync(Console.OpenStandardError());
     }
 

@@ -18,25 +18,25 @@ let session: {
 
 export async function activate(context: ExtensionContext): Promise<void> {
   const start = () => startLanguageClient(context).catch((error: unknown) => {
-    void window.showErrorMessage(`PowerShell LSP could not start: ${String(error)}`);
+    void window.showErrorMessage(`Pow could not start: ${String(error)}`);
   });
-  context.subscriptions.push(debug.registerDebugAdapterDescriptorFactory("powershell-lsp", {
+  context.subscriptions.push(debug.registerDebugAdapterDescriptorFactory("pow", {
     createDebugAdapterDescriptor(debugSession) {
       if (!workspace.isTrusted) {
         throw new Error("Trust this workspace before running a PowerShell debugging session.");
       }
       if (debugSession.configuration.request === "attach") {
         if (!session) {
-          throw new Error("Run PowerShell LSP: Open Shared Terminal before attaching.");
+          throw new Error("Run Pow: Open Shared Terminal before attaching.");
         }
         return new DebugAdapterExecutable(serverPath(context), ["dap"], {
-          env: { ...process.env, POWERSHELL_LSP_DAP_PIPE: session.debugPipe },
+          env: { ...process.env, POW_DAP_PIPE: session.debugPipe },
         });
       }
       return new DebugAdapterExecutable(serverPath(context), ["dap"]);
     },
   }));
-  context.subscriptions.push(commands.registerCommand("powershellLsp.openSession", async () => {
+  context.subscriptions.push(commands.registerCommand("pow.openSession", async () => {
     if (!workspace.isTrusted) {
       throw new Error("Trust this workspace before opening a PowerShell shared terminal.");
     }
@@ -49,19 +49,19 @@ export async function activate(context: ExtensionContext): Promise<void> {
       const editorToken = randomBytes(32);
       // Only a verifier, not the terminal's credential, may appear in LSP traces.
       const editorTokenHash = createHash("sha256").update(editorToken).digest("hex");
-      const loadProfiles = workspace.getConfiguration("powershellLsp").get("loadTerminalProfiles", true);
+      const loadProfiles = workspace.getConfiguration("pow").get("loadTerminalProfiles", true);
       const terminal = window.createTerminal({
-        name: "PowerShell LSP",
-        shellPath: process.env.POWERSHELL_LSP_PWSH ?? "pwsh",
+        name: "Pow",
+        shellPath: process.env.POW_PWSH ?? "pwsh",
         shellArgs: [
           "-NoLogo", ...(loadProfiles ? [] : ["-NoProfile"]), "-NoExit", "-CustomPipeName", debugPipe,
-          "-File", join(dirname(serverPath(context)), "module", "Start-TerminalSession.ps1"),
+          "-Command", terminalCommand(context),
         ],
         env: {
-          POWERSHELL_LSP_SESSION_PIPE: pipeName,
-          POWERSHELL_LSP_SESSION_SECRET: secret,
-          POWERSHELL_LSP_EDITOR_PIPE: editorPipe,
-          POWERSHELL_LSP_EDITOR_TOKEN: editorToken.toString("hex"),
+          POW_SESSION_PIPE: pipeName,
+          POW_SESSION_SECRET: secret,
+          POW_EDITOR_PIPE: editorPipe,
+          POW_EDITOR_TOKEN: editorToken.toString("hex"),
         },
       });
       session = { terminal, pipeName, secret, debugPipe, editorPipe, editorTokenHash };
@@ -83,7 +83,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
   }));
   context.subscriptions.push(workspace.onDidGrantWorkspaceTrust(updateSession));
   context.subscriptions.push(workspace.onDidChangeConfiguration(event => {
-    if (event.affectsConfiguration("powershellLsp.enableIsolatedCompletion")) {
+    if (event.affectsConfiguration("pow.enableIsolatedCompletion")) {
       updateSession();
     }
   }));
@@ -106,7 +106,7 @@ async function startLanguageClient(context: ExtensionContext): Promise<void> {
   }
   if (extensions.getExtension("ms-vscode.PowerShell")) {
     void window.showWarningMessage(
-      "PowerShell LSP did not start because the official PowerShell extension is enabled. Disable one extension for this workspace.",
+      "Pow did not start because the official PowerShell extension is enabled. Disable one extension for this workspace.",
     );
     return;
   }
@@ -116,12 +116,12 @@ async function startLanguageClient(context: ExtensionContext): Promise<void> {
     const files = workspace.createFileSystemWatcher("**/*.{ps1,psm1,psd1}");
     const pending: LanguageClient = new LanguageClient(
       "nativePowerShell",
-      "PowerShell LSP",
+      "Pow",
       { command: serverPath(context) },
       {
         documentSelector: [{ language: "powershell", scheme: "file" }, { language: "powershell", scheme: "untitled" }],
         initializationOptions: {
-          workspaceDiagnostics: workspace.getConfiguration("powershellLsp").get("workspaceDiagnostics", false),
+          workspaceDiagnostics: workspace.getConfiguration("pow").get("workspaceDiagnostics", false),
         },
         synchronize: { fileEvents: files },
         middleware: {
@@ -157,7 +157,7 @@ async function startLanguageClient(context: ExtensionContext): Promise<void> {
                 const code = error instanceof Error && "code" in error ? error.code : undefined;
                 if (isActive() && code !== "ENOENT" && code !== "ENOTDIR" && code !== "EINVAL" &&
                     code !== "ENAMETOOLONG" && code !== "ELOOP" && code !== "ERR_INVALID_ARG_VALUE") {
-                  pending.outputChannel.warn("PowerShell LSP could not check the terminal editor's local file.");
+                  pending.outputChannel.warn("Pow could not check the terminal editor's local file.");
                 }
                 return { success: false };
               }
@@ -190,7 +190,7 @@ async function publishSession(): Promise<void> {
     client.sendNotification("powershell/setCompletionSession", {
       pipeName: endpoint?.pipeName,
       secret: endpoint?.secret,
-      isolated: workspace.isTrusted && workspace.getConfiguration("powershellLsp").get("enableIsolatedCompletion", true),
+      isolated: workspace.isTrusted && workspace.getConfiguration("pow").get("enableIsolatedCompletion", true),
     }),
     client.sendNotification("powershell/setEditorSession", {
       pipeName: endpoint?.editorPipe,
@@ -204,17 +204,22 @@ function updateSession(): void {
 }
 
 function reportSessionError(): void {
-  void window.showErrorMessage("PowerShell LSP could not update the terminal session.");
+  void window.showErrorMessage("Pow could not update the terminal session.");
 }
 
 function serverPath(context: ExtensionContext): string {
-  const command = process.env.POWERSHELL_LSP_SERVER ?? context.asAbsolutePath(
-    process.platform === "win32" ? "server/powershell-lsp.exe" : "server/powershell-lsp",
+  const command = process.env.POW_SERVER ?? context.asAbsolutePath(
+    process.platform === "win32" ? "server/pow.exe" : "server/pow",
   );
   if (!isAbsolute(command)) {
-    throw new Error("POWERSHELL_LSP_SERVER must be an absolute executable path.");
+    throw new Error("POW_SERVER must be an absolute executable path.");
   }
   return command;
+}
+
+function terminalCommand(context: ExtensionContext): string {
+  const manifest = join(dirname(serverPath(context)), "module", "Pow.psd1").replaceAll("'", "''");
+  return `$ErrorActionPreference = 'Stop'; Import-Module -Name '${manifest}'; Start-TerminalSession`;
 }
 
 export async function deactivate(): Promise<void> {

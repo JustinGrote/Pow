@@ -6,7 +6,7 @@ if [[ ${1:-} != --in-xvfb ]]; then
 fi
 shift
 package=$(realpath "${1:?Pass the built Zed package directory}")
-server=$(realpath "${2:?Pass the published powershell-lsp executable}")
+server=$(realpath "${2:?Pass the published pow executable}")
 test -r "$package/extension.wasm"
 test -r "$package/grammars/powershell.wasm"
 test -x "$server"
@@ -30,7 +30,7 @@ export PATH="$temp/bin:$PATH"
 export ZED_STATELESS=1
 export ZED_ALLOW_EMULATED_GPU=1
 mkdir -p "$temp/bin" "$temp/trace" "$temp/workspace/.zed" "$temp/user/config" "$temp/user/extensions/installed"
-cp -R "$package" "$temp/user/extensions/installed/native-powershell-lsp"
+cp -R "$package" "$temp/user/extensions/installed/pow"
 
 cat >"$temp/user/config/settings.json" <<'JSON'
 {
@@ -40,20 +40,20 @@ cat >"$temp/user/config/settings.json" <<'JSON'
   "session": { "trust_all_worktrees": true }
 }
 JSON
-cat >"$temp/bin/powershell-lsp" <<'SH'
+cat >"$temp/bin/pow" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 mode="${1:-lsp}"
 tee "$ZED_POW_TRACE/$mode.requests" | "$ZED_POW_SERVER" "$@" | tee "$ZED_POW_TRACE/$mode.responses"
 SH
-chmod u+x "$temp/bin/powershell-lsp"
+chmod u+x "$temp/bin/pow"
 
 printf '%s\n' "\$word = 'hello'" 'Write-Output $word' >"$temp/workspace/debug.ps1"
 cat >"$temp/workspace/.zed/debug.json" <<'JSON'
 [
   {
     "label": "PowerShell breakpoint smoke test",
-    "adapter": "powershell-lsp",
+    "adapter": "pow",
     "request": "launch",
     "script": "$ZED_WORKTREE_ROOT/debug.ps1"
   }

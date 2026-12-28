@@ -6,13 +6,13 @@ import { diagnosticsWhen } from "./diagnostics.js";
 
 suite("PowerShell workspace diagnostics in VS Code", () => {
   test("finds and clears syntax diagnostics for a file that was never opened", async () => {
-    const extension = extensions.getExtension("powershell-lsp.native-powershell-lsp");
+    const extension = extensions.getExtension("pow.pow");
     assert.ok(extension);
-    if (process.env.POWERSHELL_LSP_TEST_VSIX) {
-      assert.equal(process.env.POWERSHELL_LSP_SERVER, undefined);
+    if (process.env.POW_TEST_VSIX) {
+      assert.equal(process.env.POW_SERVER, undefined);
       assert.ok(extension.extensionPath.includes(".vscode-test"));
     }
-    assert.equal(workspace.getConfiguration("powershellLsp").get("workspaceDiagnostics"), true);
+    assert.equal(workspace.getConfiguration("pow").get("workspaceDiagnostics"), true);
     const root = workspace.workspaceFolders?.[0]?.uri.fsPath;
     assert.ok(root);
     assert.equal(basename(root), "vscode-workspace-diagnostics-fixture");
