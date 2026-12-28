@@ -40,7 +40,7 @@ With inline suggestions enabled, type a unique prefix of a function defined in t
 
 When a client advertises `completionList.itemDefaults` with `editRange`, a completion result with multiple suggestions shares one replacement range if all the edits use it. Other results keep their per-item edits.
 
-In a trusted workspace, the first completion request starts a separate PowerShell process without profiles. It suggests installed commands, parameters, and paths relative to the file being edited. Set `pow.enableIsolatedCompletion` to `false` to disable this background process.
+In a trusted workspace, the first completion request starts a separate PowerShell process without profiles. PowerShell's completion API uses the current buffer, including unsaved edits, to suggest variables, members after `.`, commands and properties in pipelines, parameters, and paths relative to the file. Set `pow.enableIsolatedCompletion` to `false` to disable this background process.
 
 Run **Pow: Open Shared Terminal** to complete from the terminal instead. Define a function or variable at its prompt, then trigger suggestions in a PowerShell editor. While the terminal is busy, the editor falls back to document-local suggestions rather than using a different runspace. Closing the terminal restores the background mode if enabled.
 
