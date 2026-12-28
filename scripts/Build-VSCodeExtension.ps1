@@ -8,7 +8,9 @@ $PSNativeCommandUseErrorActionPreference = $true
 Set-StrictMode -Version Latest
 
 $extension = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../editors/vscode')).Path
-$server = (Resolve-Path -LiteralPath $ServerDirectory).Path
+$serverDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ServerDirectory)
+$null = [IO.Directory]::CreateDirectory($serverDirectory)
+$server = (Resolve-Path -LiteralPath $serverDirectory).Path
 $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
 $platform = if ($IsWindows) { 'win32' } elseif ($IsLinux) { 'linux' } elseif ($IsMacOS) { 'darwin' }
 if (-not $platform -or $arch -notin 'x64', 'arm64') {
