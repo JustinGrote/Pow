@@ -67,11 +67,22 @@ try {
                 if ($result.Result -ne 'Passed') { throw "Pester result: $($result.Result)." }
             }
         } else {
+            $diagnosticsFixture = Join-Path $root 'artifacts/vscode-workspace-diagnostics-fixture'
+            if (Test-Path -LiteralPath $diagnosticsFixture) {
+                Remove-Item -LiteralPath $diagnosticsFixture -Recurse -Force
+            }
+            $null = [IO.Directory]::CreateDirectory($diagnosticsFixture)
             $testArgs = if ($CodeVersion) { '--code-version', $CodeVersion }
-            if ($headless) {
-                dbus-run-session -- xvfb-run -a bun run --cwd editors/vscode test:acceptance @testArgs
-            } else {
-                bun run --cwd editors/vscode test:acceptance @testArgs
+            try {
+                if ($headless) {
+                    dbus-run-session -- xvfb-run -a bun run --cwd editors/vscode test:acceptance @testArgs
+                } else {
+                    bun run --cwd editors/vscode test:acceptance @testArgs
+                }
+            } finally {
+                if (Test-Path -LiteralPath $diagnosticsFixture) {
+                    Remove-Item -LiteralPath $diagnosticsFixture -Recurse -Force
+                }
             }
         }
     } finally {

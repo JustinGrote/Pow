@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { commands, DiagnosticSeverity, extensions, languages, Uri, window, workspace } from "vscode";
 import { diagnosticsWhen } from "./diagnostics.js";
@@ -17,8 +17,6 @@ suite("PowerShell workspace diagnostics in VS Code", () => {
     assert.ok(root);
     assert.equal(basename(root), "vscode-workspace-diagnostics-fixture");
     assert.equal(basename(dirname(root)), "artifacts");
-    await mkdir(dirname(root), { recursive: true });
-    await mkdir(root);
     const file = Uri.file(join(root, "closed # test.ps1"));
     const assertClosed = () => assert.ok(workspace.textDocuments.every(document => document.uri.toString() !== file.toString()));
     try {
@@ -38,7 +36,7 @@ suite("PowerShell workspace diagnostics in VS Code", () => {
       try {
         await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
       } finally {
-        await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        await rm(file.fsPath, { force: true });
       }
     }
   });
