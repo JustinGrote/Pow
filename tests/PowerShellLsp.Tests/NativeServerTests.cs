@@ -13,6 +13,10 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
     [Theory]
     [InlineData("pow-d-d8175f01b2814a0687cfbd2ecaf61181", true)]
     [InlineData("pow-d-d8175f01b2814a0687cfbd2ecaf6118g", false)]
+    [InlineData("pow-lsp-dap-d8175f01b2814a0687cfbd2ecaf61181", true)]
+    [InlineData("pow-dap-d8175f01b2814a0687cfbd2ecaf61181", true)]
+    [InlineData("pow-dap-d8175f01b2814a0687cfbd2ecaf6118g", false)]
+    [InlineData("pow-lsp-dap-d8175f01b2814a0687cfbd2ecaf6118g", false)]
     [InlineData("dotnet-diagnostic-2997", false)]
     [InlineData(null, false)]
     public void DebugAttachOnlyAcceptsOwnedEndpointNames(string? name, bool expected) =>

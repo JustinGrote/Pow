@@ -1,13 +1,16 @@
 import { strict as assert } from "node:assert";
-import { randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 import { CodeActionKind, commands, debug, DiagnosticSeverity, DocumentHighlightKind, extensions, FoldingRangeKind, FunctionBreakpoint, languages, Location, Position, Range, Selection, SourceBreakpoint, SymbolKind, Uri, window, workspace, WorkspaceEdit } from "vscode";
 import type { CallHierarchyIncomingCall, CallHierarchyItem, CallHierarchyOutgoingCall, CodeAction, CodeLens, CompletionList, DebugSession, DocumentHighlight, DocumentLink, DocumentSymbol, FoldingRange, InlineValue, InlayHint, SemanticTokens, SemanticTokensLegend, SignatureHelp, SymbolInformation, Terminal, TextEdit, TypeHierarchyItem } from "vscode";
 import { matchesOpenDocumentVersions } from "../src/fileRename.js";
+import { downloadedPowerShell, installPowerShellRelease, listPowerShellReleases } from "../src/powerShellReleases.js";
 import { diagnosticsWhen } from "./diagnostics.js";
 import { eventually } from "./eventually.js";
 
@@ -67,7 +70,91 @@ suite("PowerShell in VS Code", () => {
     const localFunction = completion.items.find(item => item.detail === "Function in this document");
     assert.equal(localFunction?.label, "After");
     assert.ok(localFunction.range instanceof Range && localFunction.range.isEqual(new Range(3, 0, 3, 5)));
+    const registered = await commands.getCommands();
+    assert.ok(registered.includes("pow.installPowerShell"));
+    assert.ok(registered.includes("pow.selectPowerShell"));
     await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+  });
+
+  test("puts the official release channels ahead of compatible stable versions", async () => {
+    const fetch = globalThis.fetch;
+    const release = (version: string, platform = "win-arm64.zip", prerelease = false) => ({
+      tag_name: `v${version}`, prerelease, draft: false,
+      assets: [{ name: `PowerShell-${version}-${platform}`, state: "uploaded" }],
+    });
+    const old = release("7.3.12");
+    const pages = [
+      [release("7.4.9"), release("7.7.0-preview.1", "win-arm64.zip", true),
+        release("7.7.0-preview.2", "win-arm64.zip", true), release("7.7.0", "win-x64.zip"),
+        ...Array.from({ length: 96 }, () => old)],
+      [release("7.4.22"), { ...release("7.8.0"), draft: true }],
+    ];
+    const requested: string[] = [];
+    globalThis.fetch = async input => {
+      const url = new URL(String(input));
+      if (url.href === "https://raw.githubusercontent.com/PowerShell/PowerShell/refs/heads/master/tools/metadata.json") {
+        return Response.json({
+          StableReleaseTag: "v7.4.9", LTSReleaseTag: ["v7.3.12", "v7.4.22"], PreviewReleaseTag: "v7.7.0-preview.1",
+        });
+      }
+      assert.equal(url.origin + url.pathname, "https://api.github.com/repos/PowerShell/PowerShell/releases");
+      const page = url.searchParams.get("page") ?? "";
+      requested.push(page);
+      return Response.json(pages[Number(page) - 1]);
+    };
+    try {
+      const { channels, releases } = await listPowerShellReleases("win32", "arm64");
+      assert.deepEqual(requested, ["1", "2"]);
+      assert.deepEqual(channels.map(({ label, release }) => [label, release?.version]), [
+        ["Stable", "7.4.9"], ["LTS", "7.4.22"], ["Preview", "7.7.0-preview.1"],
+      ]);
+      assert.equal(channels[2].release?.archive, "PowerShell-7.7.0-preview.1-win-arm64.zip");
+      assert.deepEqual(releases.map(({ version, archive }) => [version, archive]), [
+        ["7.4.22", "PowerShell-7.4.22-win-arm64.zip"], ["7.4.9", "PowerShell-7.4.9-win-arm64.zip"],
+      ]);
+    } finally {
+      globalThis.fetch = fetch;
+    }
+  });
+
+  test("publishes only checksum-verified PowerShell installs and rediscovers them from storage", async () => {
+    const scratch = await mkdtemp(join(tmpdir(), "pow-release-"));
+    const fetch = globalThis.fetch;
+    try {
+      const windows = process.platform === "win32";
+      const executableName = windows ? "pwsh.exe" : "pwsh";
+      const preview = "7.7.0-preview.1";
+      const archive = windows ? `PowerShell-${preview}-win-x64.zip` : `powershell-${preview}-${process.platform === "darwin" ? "osx" : "linux"}-x64.tar.gz`;
+      const storage = join(scratch, "downloads");
+      await writeFile(join(scratch, executableName), "test payload", { mode: 0o755 });
+      await promisify(execFile)("tar", ["-acf", archive, executableName], { cwd: scratch });
+      const bytes = await readFile(join(scratch, archive));
+      const digest = createHash("sha256").update(bytes).digest("hex");
+      const requested: string[] = [];
+      globalThis.fetch = async input => {
+        const url = new URL(String(input));
+        assert.equal(url.origin, "https://github.com");
+        assert.match(url.pathname, /^\/PowerShell\/PowerShell\/releases\/download\/(?:v7\.7\.0-preview\.1|v7\.4\.1)\//);
+        requested.push(url.pathname);
+        return url.pathname.endsWith("/hashes.sha256")
+          ? new Response(`${"0".repeat(64)} *unrelated.zip\r\n${digest} *${archive}\r\n`)
+          : new Response(new Uint8Array(bytes));
+      };
+
+      const installed = await installPowerShellRelease(storage, { version: preview, archive });
+      assert.equal(await readFile(installed, "utf8"), "test payload");
+      assert.deepEqual(await downloadedPowerShell(storage), [{ version: preview, executable: installed }]);
+      assert.equal(await installPowerShellRelease(storage, { version: preview, archive }), installed);
+      assert.equal(requested.length, 2, "Existing installs should not be downloaded again");
+
+      await assert.rejects(installPowerShellRelease(storage, {
+        version: "7.4.1", archive: archive.replace(preview, "7.4.1"), digest: `sha256:${"0".repeat(64)}`,
+      }), /checksum did not match/);
+      assert.deepEqual(await readdir(storage), [preview]);
+    } finally {
+      globalThis.fetch = fetch;
+      await rm(scratch, { recursive: true, force: true });
+    }
   });
 
   test("resolves local completion documentation and replaces only the command head", async () => {

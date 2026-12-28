@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { commands, debug, DebugAdapterExecutable, extensions, Uri, window, workspace, type ExtensionContext, type Terminal } from "vscode";
 import type { LanguageClient } from "vscode-languageclient/node";
 import { matchesOpenDocumentVersions } from "./fileRename.js";
+import { registerPowerShellRuntime } from "./powerShellRuntime.js";
 
 let client: LanguageClient | undefined;
 let starting: Promise<void> | undefined;
@@ -17,7 +18,9 @@ let session: {
 } | undefined;
 
 export async function activate(context: ExtensionContext): Promise<void> {
-  const start = () => startLanguageClient(context).catch((error: unknown) => {
+  const executable = registerPowerShellRuntime(context);
+  const env = { ...process.env, ...(executable !== undefined && { POW_PWSH: executable }) };
+  const start = () => startLanguageClient(context, env).catch((error: unknown) => {
     void window.showErrorMessage(`Pow could not start: ${String(error)}`);
   });
   context.subscriptions.push(debug.registerDebugAdapterDescriptorFactory("pow", {
@@ -30,10 +33,10 @@ export async function activate(context: ExtensionContext): Promise<void> {
           throw new Error("Run Pow: Open Shared Terminal before attaching.");
         }
         return new DebugAdapterExecutable(serverPath(context), ["dap"], {
-          env: { ...process.env, POW_DAP_PIPE: session.debugPipe },
+          env: { ...env, POW_DAP_PIPE: session.debugPipe },
         });
       }
-      return new DebugAdapterExecutable(serverPath(context), ["dap"]);
+      return new DebugAdapterExecutable(serverPath(context), ["dap"], { env });
     },
   }));
   context.subscriptions.push(commands.registerCommand("pow.openSession", async () => {
@@ -52,7 +55,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
       const loadProfiles = workspace.getConfiguration("pow").get("loadTerminalProfiles", true);
       const terminal = window.createTerminal({
         name: "Pow",
-        shellPath: process.env.POW_PWSH ?? "pwsh",
+        shellPath: executable ?? "pwsh",
         shellArgs: [
           "-NoLogo", ...(loadProfiles ? [] : ["-NoProfile"]), "-NoExit", "-CustomPipeName", debugPipe,
           "-Command", terminalCommand(context),
@@ -97,7 +100,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
   }
 }
 
-async function startLanguageClient(context: ExtensionContext): Promise<void> {
+async function startLanguageClient(context: ExtensionContext, env: NodeJS.ProcessEnv): Promise<void> {
   if (client) {
     return;
   }
@@ -117,7 +120,7 @@ async function startLanguageClient(context: ExtensionContext): Promise<void> {
     const pending: LanguageClient = new LanguageClient(
       "nativePowerShell",
       "Pow",
-      { command: serverPath(context) },
+      { command: serverPath(context), options: { env } },
       {
         documentSelector: [{ language: "powershell", scheme: "file" }, { language: "powershell", scheme: "untitled" }],
         initializationOptions: {

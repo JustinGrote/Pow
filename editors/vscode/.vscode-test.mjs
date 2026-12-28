@@ -1,9 +1,16 @@
+import { mkdirSync, rmdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "@vscode/test-cli";
 
 const vsix = process.env.POW_TEST_VSIX;
 if (vsix && process.env.POW_SERVER) {
   throw new Error("Unset POW_SERVER when testing the installed VSIX.");
+}
+
+// On Windows the editor holds the workspace folder open until it exits.
+const diagnosticsRoot = fileURLToPath(new URL("../../artifacts/vscode-workspace-diagnostics-fixture", import.meta.url));
+if (mkdirSync(diagnosticsRoot, { recursive: true }) !== undefined) {
+  process.once("exit", () => rmdirSync(diagnosticsRoot));
 }
 
 const common = {

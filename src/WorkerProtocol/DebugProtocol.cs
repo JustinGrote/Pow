@@ -36,12 +36,12 @@ public static class DebugProtocol
         name is { Length: > 0 and <= MaximumFunctionBreakpointNameLength } && name[0] != '-' &&
         name.All(static character => char.IsAsciiLetterOrDigit(character) || character is '_' or '-');
 
-    public static bool IsTerminalPipeName(string? name)
-    {
-        const string prefix = "pow-d-";
-        return name?.Length == prefix.Length + 32 && name.StartsWith(prefix, StringComparison.Ordinal) &&
-            Guid.TryParseExact(name.AsSpan(prefix.Length), "N", out _);
-    }
+    public static bool IsTerminalPipeName(string? name) =>
+        IsGuidPipeName(name, "pow-d-") || IsGuidPipeName(name, "pow-dap-") || IsGuidPipeName(name, "pow-lsp-dap-");
+
+    internal static bool IsGuidPipeName(string? name, string prefix) =>
+        name?.Length == prefix.Length + 32 && name.StartsWith(prefix, StringComparison.Ordinal) &&
+        Guid.TryParseExact(name.AsSpan(prefix.Length), "N", out _);
 
     public static Task SendAsync(Stream stream, DebugCommand command, CancellationToken cancellationToken) =>
         AnalysisProtocol.WriteFrameAsync(stream, Serializer.Serialize(command), cancellationToken);

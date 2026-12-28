@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using Nerdbank.MessagePack;
 
-internal sealed class PowerShellWorker(string command, TimeSpan requestTimeout) : IAsyncDisposable
+internal sealed class PowerShellWorker(string command, TimeSpan requestTimeout, TimeSpan? coldRequestTimeout = null) : IAsyncDisposable
 {
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly CancellationTokenSource lifetime = new();
@@ -16,16 +16,18 @@ internal sealed class PowerShellWorker(string command, TimeSpan requestTimeout) 
         try
         {
             waiting.Token.ThrowIfCancellationRequested();
+            var deadline = requestTimeout;
             if (process is null || process.HasExited)
             {
                 await StopAsync();
                 process = Start(command);
                 stderr = process.StandardError.BaseStream.CopyToAsync(Console.OpenStandardError());
+                deadline = coldRequestTimeout ?? requestTimeout;
             }
 
             // Finish reading an in-flight reply to keep the stream synchronized after request cancellation.
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-            timeout.CancelAfter(requestTimeout);
+            timeout.CancelAfter(deadline);
             try
             {
                 await send(process.StandardInput.BaseStream, timeout.Token);

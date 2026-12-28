@@ -16,6 +16,16 @@
   "contributes": {
     "commands": [
       {
+        "command": "pow.installPowerShell",
+        "title": "Install PowerShell",
+        "category": "Pow"
+      },
+      {
+        "command": "pow.selectPowerShell",
+        "title": "Select PowerShell",
+        "category": "Pow"
+      },
+      {
         "command": "pow.openSession",
         "title": "Pow: Open Shared Terminal",
         "enablement": "isWorkspaceTrusted"
