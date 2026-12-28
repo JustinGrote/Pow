@@ -1,0 +1,17 @@
+id = "native-powershell-lsp"
+name = "Native PowerShell LSP"
+version = "0.1.0"
+schema_version = 1
+description = "PowerShell language server and debugger"
+
+[grammars.powershell]
+repository = "https://github.com/airbus-cert/tree-sitter-powershell"
+rev = "b3fe65637fca35e426dc8c889d86c8724aaa73d5"
+
+[language_servers.powershell-lsp]
+languages = ["PowerShell"]
+
+[language_servers.powershell-lsp.language_ids]
+PowerShell = "powershell"
+
+[debug_adapters.powershell-lsp]

@@ -1,0 +1,130 @@
+name: Tests
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  vscode:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+        powershell:
+          - version: '7.4.22'
+            manifestSha256: aa81683b111314ff48083cd6cd757ef795683047fefc9d06412b36d93046b481
+          - version: '7.7.1'
+            manifestSha256: cafacbe60686c8cec1b024ca160050fe2441bcb8163aa16d65e10697d8eb0966
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+      - name: Install system dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang zlib1g-dev xvfb
+      - name: Install pinned PowerShell runtime
+        env:
+          POWERSHELL_VERSION: ${{ matrix.powershell.version }}
+          POWERSHELL_MANIFEST_SHA256: ${{ matrix.powershell.manifestSha256 }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = $env:POWERSHELL_VERSION
+          $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+          $platform = if ($IsWindows) { 'win' } elseif ($IsLinux) { 'linux' } elseif ($IsMacOS) { 'osx' }
+          if (-not $platform -or $arch -notin 'x64', 'arm64') { throw 'No pinned PowerShell archive for this runner.' }
+          $name = if ($IsWindows) { "PowerShell-$version-$platform-$arch.zip" } else { "powershell-$version-$platform-$arch.tar.gz" }
+          $url = "https://github.com/PowerShell/PowerShell/releases/download/v$version"
+          $manifest = Join-Path $env:RUNNER_TEMP "powershell-$version.sha256"
+          Invoke-WebRequest "$url/hashes.sha256" -OutFile $manifest
+          if ((Get-FileHash -LiteralPath $manifest).Hash -ne $env:POWERSHELL_MANIFEST_SHA256) {
+            throw "Unexpected checksum manifest for PowerShell $version."
+          }
+          $entry = @(Get-Content -LiteralPath $manifest | Select-String "^([0-9a-f]{64})\s+\*?$([regex]::Escape($name))\s*$")
+          if ($entry.Count -ne 1) { throw "No unique checksum for $name." }
+          $archive = Join-Path $env:RUNNER_TEMP $name
+          Invoke-WebRequest "$url/$name" -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive).Hash -ne $entry[0].Matches[0].Groups[1].Value) {
+            throw "Checksum mismatch for $name."
+          }
+          $directory = Join-Path $env:RUNNER_TEMP "powershell-$version"
+          if ($IsWindows) {
+            [IO.Compression.ZipFile]::ExtractToDirectory($archive, $directory)
+          } else {
+            $null = [IO.Directory]::CreateDirectory($directory)
+            tar -xzf $archive -C $directory
+          }
+          $executable = Join-Path $directory $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })
+          $actualVersion = & $executable -NoLogo -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+          if ($actualVersion -cne $version) { throw "Expected PowerShell $version, got $actualVersion." }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "POWERSHELL_LSP_PWSH=$executable"
+      - name: Publish native host and module
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet publish src/PowerShellLsp -c Release -o artifacts/server '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
+          dotnet publish src/DebugWorker -c Release -o artifacts/server/module/lib '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
+      - name: Run tests against the published host
+        run: |
+          $hostName = if ($IsWindows) { 'powershell-lsp.exe' } else { 'powershell-lsp' }
+          $env:POWERSHELL_LSP_TEST_SERVER = (Resolve-Path "./artifacts/server/$hostName").Path
+          dotnet test tests/PowerShellLsp.Tests '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
+      - name: Run PowerShell unit tests
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $package = Join-Path $env:RUNNER_TEMP 'Pester.5.7.1.nupkg'
+          $module = Join-Path $env:RUNNER_TEMP 'Pester.5.7.1'
+          Invoke-WebRequest https://cdn.powershellgallery.com/packages/pester.5.7.1.nupkg -OutFile $package
+          [IO.Compression.ZipFile]::ExtractToDirectory($package, $module)
+          & $env:POWERSHELL_LSP_PWSH -NoProfile -Command {
+            $module = Join-Path $env:RUNNER_TEMP 'Pester.5.7.1'
+            Import-Module (Join-Path $module 'Pester.psd1') -ErrorAction Stop
+            Invoke-Pester -Configuration @{ Run = @{ Path = './tests/PowerShellLsp.Module.Tests.ps1'; Exit = $true } }
+          }
+      - name: Package VS Code extension and build documentation
+        run: |
+          pnpm install --frozen-lockfile
+          pwsh -NoProfile -File scripts/Build-VSCodeExtension.ps1
+          pnpm --filter powershell-lsp-docs build
+      - name: Run acceptance against the installed VS Code extension
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:POWERSHELL_LSP_TEST_VSIX = (Resolve-Path ./artifacts/vscode/*.vsix).Path
+          if ($IsLinux) {
+            $runtime = New-Item -ItemType Directory -ErrorAction Stop -Path (Join-Path $PWD "artifacts/vscode-runtime-$PID")
+            try {
+              chmod 700 $runtime.FullName
+              # Keep Unix socket paths short without storing files outside artifacts.
+              $env:XDG_RUNTIME_DIR = "/proc/$PID/cwd/artifacts/$($runtime.Name)"
+              xvfb-run -a pnpm --filter native-powershell-lsp test:acceptance --code-version 1.151.1
+            } finally {
+              $runtime.Delete($true)
+            }
+          } else {
+            pnpm --filter native-powershell-lsp test:acceptance --code-version 1.151.1
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vscode-${{ matrix.os }}-pwsh-${{ matrix.powershell.version }}
+          path: artifacts/vscode/*.vsix
+          if-no-files-found: error
+      - name: Preserve compiler diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-sarif-${{ matrix.os }}-pwsh-${{ matrix.powershell.version }}
+          path: |
+            src/**/build-errors.sarif
+            tests/**/build-errors.sarif
+          if-no-files-found: ignore

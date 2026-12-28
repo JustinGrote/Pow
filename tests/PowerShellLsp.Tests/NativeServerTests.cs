@@ -1,0 +1,1841 @@
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using PowerShellLsp.Worker;
+using Xunit.Abstractions;
+
+public sealed partial class NativeServerTests(ITestOutputHelper output)
+{
+    private const string Uri = "file:///test.ps1";
+
+    [Theory]
+    [InlineData("pow-lsp-dap-d8175f01b2814a0687cfbd2ecaf61181", true)]
+    [InlineData("pow-lsp-dap-d8175f01b2814a0687cfbd2ecaf6118g", false)]
+    [InlineData("dotnet-diagnostic-2997", false)]
+    [InlineData(null, false)]
+    public void DebugAttachOnlyAcceptsOwnedEndpointNames(string? name, bool expected) =>
+        Assert.Equal(expected, DebugProtocol.IsTerminalPipeName(name));
+
+    [Fact]
+    public async Task DebugAdapterRejectsInvalidLaunchArgumentsAndBreakpointOptions()
+    {
+        string script = Path.GetTempFileName();
+        try
+        {
+            await using var server = new NativeServer(pwshPath: "no-such-powershell-executable", dap: true);
+            Assert.True((await server.DebugRequestAsync("initialize", new { })).GetProperty("success").GetBoolean());
+            foreach (object args in new object[] { "one argument", new object[] { "literal", 42 } })
+            {
+                var invalid = await server.DebugRequestAsync("launch", new { script, args });
+                Assert.False(invalid.GetProperty("success").GetBoolean());
+                Assert.Contains("positional strings", invalid.GetProperty("message").GetString());
+            }
+            var logpoint = await server.DebugRequestAsync("setBreakpoints", new
+            {
+                source = new { path = script }, breakpoints = new[] { new { line = 1, logMessage = 42 } },
+            });
+            Assert.False(logpoint.GetProperty("success").GetBoolean());
+            Assert.Contains("'logMessage' must be a string", logpoint.GetProperty("message").GetString());
+            var invalidHitCount = await server.DebugRequestAsync("setBreakpoints", new
+            {
+                source = new { path = script }, breakpoints = new[] { new { line = 1, hitCondition = ">= 2" } },
+            });
+            Assert.False(invalidHitCount.GetProperty("success").GetBoolean());
+            Assert.Contains("positive whole number", invalidHitCount.GetProperty("message").GetString());
+            var emptyCondition = await server.DebugRequestAsync("setBreakpoints", new
+            {
+                source = new { path = script }, breakpoints = new[] { new { line = 1, condition = " " } },
+            });
+            Assert.False(emptyCondition.GetProperty("success").GetBoolean());
+            Assert.Contains("breakpoint condition", emptyCondition.GetProperty("message").GetString());
+            var wrongFrame = await server.DebugRequestAsync("evaluate", new { context = "repl", frameId = 2, expression = "1 + 1" });
+            Assert.False(wrongFrame.GetProperty("success").GetBoolean());
+            Assert.Contains("top stack frame", wrongFrame.GetProperty("message").GetString());
+        }
+        finally
+        {
+            File.Delete(script);
+        }
+    }
+
+    [Fact]
+    public async Task ConditionalBreakpointsUseTheRunningFrameAndCanBeReplacedAtTheSameLine()
+    {
+        var directory = Directory.CreateTempSubdirectory("powershell-lsp-breakpoint-condition-");
+        var script = Path.Combine(directory.FullName, "conditions.ps1");
+        try
+        {
+            await File.WriteAllTextAsync(script, "foreach ($index in 1..5) {\n    $value = $index\n}\n");
+            await using var server = new NativeServer(dap: true);
+
+            async Task<JsonElement> Request(string command, object arguments)
+            {
+                var response = await server.DebugRequestAsync(command, arguments);
+                Assert.True(response.GetProperty("success").GetBoolean(), response.GetRawText());
+                return response;
+            }
+
+            object Breakpoint(string condition, string? hitCount = null)
+            {
+                var point = new Dictionary<string, object> { ["line"] = 2, ["condition"] = condition };
+                if (hitCount is not null)
+                    point.Add("hitCondition", hitCount);
+                return new { source = new { path = script }, breakpoints = new[] { point } };
+            }
+
+            async Task<string?> CurrentIndex()
+            {
+                await server.WaitForDebugEventAsync("stopped");
+                var evaluated = await Request("evaluate", new { context = "watch", expression = "$index" });
+                return evaluated.GetProperty("body").GetProperty("result").GetString();
+            }
+
+            var initialize = await Request("initialize", new { });
+            Assert.True(initialize.GetProperty("body").GetProperty("supportsConditionalBreakpoints").GetBoolean());
+            Assert.True(initialize.GetProperty("body").GetProperty("supportsHitConditionalBreakpoints").GetBoolean());
+            await Request("launch", new { script });
+            await server.WaitForDebugEventAsync("initialized");
+            await Request("setBreakpoints", Breakpoint("$index -eq 2 # second iteration"));
+            await Request("configurationDone", new { });
+            Assert.Equal("2", await CurrentIndex());
+
+            var invalid = await server.DebugRequestAsync("setBreakpoints", Breakpoint("Get-Variable index"));
+            Assert.False(invalid.GetProperty("success").GetBoolean());
+            Assert.Contains("not commands", invalid.GetProperty("message").GetString());
+            await Request("setBreakpoints", Breakpoint("$index -ge 3", "2"));
+            await Request("continue", new { threadId = 1 });
+            Assert.Equal("4", await CurrentIndex());
+
+            await Request("setBreakpoints", Breakpoint("1 / 0"));
+            await Request("continue", new { threadId = 1 });
+            List<string> output = [];
+            await server.WaitForDebugEventAsync("stopped", output);
+            Assert.Contains("PowerShell breakpoint condition failed", string.Join("", output));
+            await Request("continue", new { threadId = 1 });
+            await server.WaitForDebugEventAsync("terminated");
+            await Request("disconnect", new { });
+        }
+        finally
+        {
+            File.Delete(script);
+            directory.Delete();
+        }
+    }
+
+    [Fact]
+    public async Task DebugConsoleReportsExpiredEvaluationAndKeepsTheFrameStopped()
+    {
+        var directory = Directory.CreateTempSubdirectory("powershell-lsp-debug-timeout-");
+        var script = Path.Combine(directory.FullName, "slow.ps1");
+        try
+        {
+            await File.WriteAllTextAsync(script, """
+                Add-Type 'public sealed class SlowDebugOperand { public static int operator +(SlowDebugOperand operand, int addend) { System.Threading.Thread.Sleep(5400); return addend; } }'
+                $slow = [SlowDebugOperand]::new()
+                $answer = 42
+                """);
+            await using var server = new NativeServer(dap: true);
+
+            async Task<JsonElement> Request(string command, object arguments)
+            {
+                var response = await server.DebugRequestAsync(command, arguments);
+                Assert.True(response.GetProperty("success").GetBoolean(), response.GetRawText());
+                return response;
+            }
+
+            await Request("initialize", new { });
+            await Request("launch", new { script });
+            await server.WaitForDebugEventAsync("initialized");
+            await Request("setBreakpoints", new { source = new { path = script }, breakpoints = new[] { new { line = 3 } } });
+            await Request("configurationDone", new { });
+            await server.WaitForDebugEventAsync("stopped");
+
+            var expired = await server.DebugRequestAsync("evaluate", new { context = "repl", expression = "$slow + 1" });
+            Assert.False(expired.GetProperty("success").GetBoolean());
+            Assert.Contains("five-second deadline", expired.GetProperty("message").GetString());
+            var retry = await Request("evaluate", new { context = "repl", expression = "6 * 7" });
+            Assert.Equal("42", retry.GetProperty("body").GetProperty("result").GetString());
+
+            await Request("continue", new { threadId = 1 });
+            await server.WaitForDebugEventAsync("terminated");
+            await Request("disconnect", new { });
+        }
+        finally
+        {
+            File.Delete(script);
+            directory.Delete();
+        }
+    }
+
+    [Fact]
+    public async Task InitializeAndShutdownDoNotNeedPowerShell()
+    {
+        await using var server = new NativeServer(pwshPath: "no-such-powershell-executable");
+        await server.InitializeAsync(rootUri: new Uri(Path.GetTempPath()).AbsoluteUri);
+        Assert.Empty((await server.RequestAsync("workspace/symbol", new { query = "" })).EnumerateArray());
+        await server.ShutdownAsync();
+    }
+
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 10)]
+    public async Task RegionFoldingUsesCommentTokensAndNegotiatedLabels(bool labels, int limit)
+    {
+        const string text = "  #REGION Outer\r\n'#endregion'\r\n#region Inner\r\n1\r\n" +
+            "#endregion\r\n1 #endregion\r\n#EndRegion\r\n#regionUnmatched\r\n" +
+            "'#region String'\r\n# end\r\n#region Unclosed\r\n";
+        await using var server = new NativeServer();
+        await server.InitializeAsync(foldingRange: new { rangeLimit = limit, foldingRange = new { collapsedText = labels } });
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text } });
+        var folds = (await server.RequestAsync("textDocument/foldingRange", new { textDocument = new { uri = Uri } }))
+            .EnumerateArray().ToArray();
+
+        Assert.Equal(labels ? new[] { (0, 6) } : new[] { (0, 6), (2, 4) },
+            folds.Select(fold => (fold.GetProperty("startLine").GetInt32(), fold.GetProperty("endLine").GetInt32())));
+        Assert.All(folds, fold => Assert.Equal("region", fold.GetProperty("kind").GetString()));
+        Assert.Equal(labels, folds[0].TryGetProperty("collapsedText", out var label));
+        if (labels)
+            Assert.Equal("Outer", label.GetString());
+        await server.ShutdownAsync();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FunctionLensesRequireEditorNavigationAndRejectStaleCommands(bool navigation)
+    {
+        const string text = "function Get-LensValue {}\nfunction Invoke-Wrapper { GET-LENSVALUE }\nget-lensvalue\n";
+        await using var server = new NativeServer();
+        await server.InitializeAsync(lensNavigation: navigation);
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text } });
+        var lenses = await server.RequestAsync("textDocument/codeLens", new { textDocument = new { uri = Uri } });
+        if (navigation)
+        {
+            var lens = Assert.Single(lenses.EnumerateArray());
+            var command = lens.GetProperty("command");
+            Assert.Equal("Go to first of 2 local calls", command.GetProperty("title").GetString());
+            var target = Assert.Single(command.GetProperty("arguments").EnumerateArray());
+            Assert.Equal(text.IndexOf("GET-LENSVALUE", StringComparison.Ordinal), target.GetProperty("start").GetInt32());
+            await server.SendAsync("textDocument/didChange", null, new
+            {
+                textDocument = new { uri = Uri, version = 2 },
+                contentChanges = new[] { new { text = "\n" + text } },
+            });
+            var stale = await server.ExchangeAsync("workspace/executeCommand", command);
+            Assert.Equal(-32801, stale.GetProperty("error").GetProperty("code").GetInt32());
+        }
+        else
+        {
+            Assert.Empty(lenses.EnumerateArray());
+        }
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task DotSourcedDefinitionsAndReferencesRespectOrderAndUnsavedAmbiguity()
+    {
+        var directory = Directory.CreateTempSubdirectory("powershell-lsp-dependency-");
+        var library = Path.Combine(directory.FullName, "helper.ps1");
+        var other = Path.Combine(directory.FullName, "other.ps1");
+        var source = new Uri(Path.Combine(directory.FullName, "main.ps1")).AbsoluteUri;
+        var consumer = new Uri(Path.Combine(directory.FullName, "consumer.ps1")).AbsoluteUri;
+        var libraryUri = new Uri(library).AbsoluteUri;
+        var otherUri = new Uri(other).AbsoluteUri;
+        const string helper = "function Get-ImportedValue { throw 'not executed' }\n";
+        const string imports = ". \"$PSScriptRoot/helper.ps1\"\n. \"$PSScriptRoot/other.ps1\"\n";
+        try
+        {
+            await File.WriteAllTextAsync(library, helper);
+            await File.WriteAllTextAsync(other, "function Get-OtherValue {}\n");
+            await using var server = new NativeServer();
+            await server.InitializeAsync(rootUri: new Uri(directory.FullName).AbsoluteUri);
+            Task Open(string uri, string text) => server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri, version = 1, text } });
+            Task<JsonElement> Definition(int line) => server.RequestAsync("textDocument/definition",
+                new { textDocument = new { uri = source }, position = new { line, character = 3 } });
+            await Open(source, "Get-ImportedValue\n" + imports + "get-importedvalue\n");
+            await Open(consumer, ". \"$PSScriptRoot/helper.ps1\"\nGet-ImportedValue\n");
+
+            Assert.Equal(JsonValueKind.Null, (await Definition(0)).ValueKind);
+            var definition = await Definition(3);
+            Assert.Equal(libraryUri, definition.GetProperty("uri").GetString());
+            Assert.Equal(0, definition.GetProperty("range").GetProperty("start").GetProperty("line").GetInt32());
+
+            await Open(libraryUri, "\n" + helper);
+            definition = await Definition(3);
+            Assert.Equal(1, definition.GetProperty("range").GetProperty("start").GetProperty("line").GetInt32());
+            var references = await server.RequestAsync("textDocument/references",
+                new { textDocument = new { uri = libraryUri }, position = new { line = 1, character = 12 }, context = new { includeDeclaration = false } });
+            Assert.Equal(new[] { source, consumer }, references.EnumerateArray().Select(reference => reference.GetProperty("uri").GetString()));
+
+            await Open(otherUri, "function Get-ImportedValue {}\n");
+            Assert.Equal(JsonValueKind.Null, (await Definition(3)).ValueKind);
+            references = await server.RequestAsync("textDocument/references",
+                new { textDocument = new { uri = libraryUri }, position = new { line = 1, character = 12 }, context = new { includeDeclaration = false } });
+            Assert.Equal(consumer, Assert.Single(references.EnumerateArray()).GetProperty("uri").GetString());
+            await server.SendAsync("textDocument/didClose", null, new { textDocument = new { uri = otherUri } });
+            Assert.Equal(libraryUri, (await Definition(3)).GetProperty("uri").GetString());
+            await server.ShutdownAsync();
+        }
+        finally
+        {
+            File.Delete(library);
+            File.Delete(other);
+            directory.Delete();
+        }
+    }
+
+    [Fact]
+    public async Task TypeHierarchyUsesLocalClassesAndRejectsCyclesAndStaleItems()
+    {
+        const string text = "class Base {}\nclass Derived : base {}\nclass Leaf : Derived {}\n" +
+            "enum Color { Red }\n[DERIVED]::new()\n[DateTime]::Now\nclass A : B {}\nclass B : A {}\n";
+        var textDocument = new { uri = Uri };
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text } });
+
+        Task<JsonElement> At(string method, int line, int character) =>
+            server.RequestAsync(method, new { textDocument, position = new { line, character } });
+        async Task<JsonElement> Prepare(int line, int character) =>
+            Assert.Single((await At("textDocument/prepareTypeHierarchy", line, character)).EnumerateArray());
+        Task<JsonElement> Related(string direction, JsonElement item) =>
+            server.RequestAsync("typeHierarchy/" + direction, new { item });
+
+        var location = await At("textDocument/typeDefinition", 4, 2);
+        var start = location.GetProperty("range").GetProperty("start");
+        Assert.Equal(1, start.GetProperty("line").GetInt32());
+        Assert.Equal(6, start.GetProperty("character").GetInt32());
+        Assert.Equal(JsonValueKind.Null, (await At("textDocument/typeDefinition", 5, 2)).ValueKind);
+
+        var derived = await Prepare(4, 2);
+        Assert.Equal("Derived", derived.GetProperty("name").GetString());
+        var parent = Assert.Single((await Related("supertypes", derived)).EnumerateArray());
+        Assert.Equal("Base", parent.GetProperty("name").GetString());
+        var child = Assert.Single((await Related("subtypes", derived)).EnumerateArray());
+        Assert.Equal("Leaf", child.GetProperty("name").GetString());
+        Assert.Empty((await Related("supertypes", await Prepare(6, 6))).EnumerateArray());
+
+        await server.SendAsync("textDocument/didChange", null, new
+        {
+            textDocument = new { uri = Uri, version = 2 },
+            contentChanges = new[] { new { text = text.Replace("class Leaf : Derived", "class Leaf : Base", StringComparison.Ordinal) } },
+        });
+        Assert.Empty((await Related("subtypes", derived)).EnumerateArray());
+        var refreshed = await Prepare(4, 2);
+        Assert.Empty((await Related("subtypes", refreshed)).EnumerateArray());
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task InlayHintsStayInsideTheRequestedRangeAndDoNotGuessNamedArguments()
+    {
+        const string text = "function Show-Pair($First, $Second) {}\nShow-Pair 'apple' 42\nShow-Pair -First apple -Second 42\n";
+        var textDocument = new { uri = Uri };
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text } });
+
+        var response = await server.RequestAsync("textDocument/inlayHint", new { textDocument, range = Range(1, 17, 3, 0) });
+        var hint = Assert.Single(response.EnumerateArray());
+        Assert.Equal("-Second:", hint.GetProperty("label").GetString());
+        Assert.Equal(18, hint.GetProperty("position").GetProperty("character").GetInt32());
+        Assert.Equal(2, hint.GetProperty("kind").GetInt32());
+
+        await server.SendAsync("textDocument/didChange", null, new
+        {
+            textDocument = new { uri = Uri, version = 2 },
+            contentChanges = new[] { new { text = text + "& $dynamicCommand\n" } },
+        });
+        response = await server.RequestAsync("textDocument/inlayHint", new { textDocument, range = Range(0, 0, 3, 0) });
+        Assert.Empty(response.EnumerateArray());
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task CallHierarchyGroupsCaseInsensitiveCallsAndUsesCurrentDocumentVersion()
+    {
+        const string text = "function Get-Leaf {}\nfunction Get-Caller {\n  Get-Leaf\n  get-leaf\n  Write-Output { Get-Leaf }\n}\n";
+        var textDocument = new { uri = Uri };
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text } });
+
+        var position = new { line = 2, character = 4 };
+        async Task<JsonElement> Prepare() => Assert.Single((await server.RequestAsync("textDocument/prepareCallHierarchy",
+            new { textDocument, position })).EnumerateArray());
+        var callee = await Prepare();
+        Assert.Equal("Get-Leaf", callee.GetProperty("name").GetString());
+        var incoming = Assert.Single((await server.RequestAsync("callHierarchy/incomingCalls", new { item = callee })).EnumerateArray());
+        var caller = incoming.GetProperty("from");
+        Assert.Equal("Get-Caller", caller.GetProperty("name").GetString());
+        Assert.Equal(new[] { 2, 3 }, incoming.GetProperty("fromRanges").EnumerateArray()
+            .Select(range => range.GetProperty("start").GetProperty("line").GetInt32()));
+        var outgoing = Assert.Single((await server.RequestAsync("callHierarchy/outgoingCalls", new { item = caller })).EnumerateArray());
+        Assert.Equal("Get-Leaf", outgoing.GetProperty("to").GetProperty("name").GetString());
+        var declaration = await server.RequestAsync("textDocument/declaration", new { textDocument, position });
+        Assert.Equal(0, declaration.GetProperty("range").GetProperty("start").GetProperty("line").GetInt32());
+
+        await server.SendAsync("textDocument/didChange", null, new
+        {
+            textDocument = new { uri = Uri, version = 2 },
+            contentChanges = new[] { new { text = text.Replace("  get-leaf\n", "", StringComparison.Ordinal) } },
+        });
+        Assert.Empty((await server.RequestAsync("callHierarchy/incomingCalls", new { item = callee })).EnumerateArray());
+        var refreshed = Assert.Single((await server.RequestAsync("callHierarchy/incomingCalls", new { item = await Prepare() })).EnumerateArray());
+        Assert.Single(refreshed.GetProperty("fromRanges").EnumerateArray());
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task WorkspaceSymbolsFollowOpenBuffersWatchedFilesAndWorkspaceFolders()
+    {
+        var directory = Directory.CreateTempSubdirectory("powershell-lsp-index-");
+        try
+        {
+            var first = directory.CreateSubdirectory("first");
+            var second = directory.CreateSubdirectory("second");
+            string path = Path.Combine(first.FullName, "script.ps1");
+            string uri = new Uri(path).AbsoluteUri;
+            string text = "throw 'Not executed'\nfunction Get-IndexDisk {}";
+            await File.WriteAllTextAsync(path, text);
+            await File.WriteAllTextAsync(Path.Combine(second.FullName, "module.psm1"), "function Get-IndexNext {}");
+            await File.WriteAllTextAsync(Path.Combine(first.FullName, "oversize.psm1"),
+                "function Get-IndexLarge {}\n" + new string(' ', 256 * 1024));
+            await File.WriteAllTextAsync(Path.Combine(first.CreateSubdirectory("node_modules").FullName, "ignore.ps1"),
+                "function Get-IndexIgnored {}");
+
+            var oldFolder = new { uri = new Uri(first.FullName).AbsoluteUri, name = "first" };
+            var newFolder = new { uri = new Uri(second.FullName).AbsoluteUri, name = "second" };
+            await using var server = new NativeServer();
+            await server.InitializeAsync(workspaceUris: [oldFolder.uri]);
+            async Task<JsonElement> SearchAsync() => Assert.Single(
+                (await server.RequestAsync("workspace/symbol", new { query = "getind" })).EnumerateArray());
+
+            var onDisk = await SearchAsync();
+            Assert.Equal("Get-IndexDisk", onDisk.GetProperty("name").GetString());
+            Assert.Equal(uri, onDisk.GetProperty("location").GetProperty("uri").GetString());
+            Assert.Equal(1, onDisk.GetProperty("location").GetProperty("range").GetProperty("start").GetProperty("line").GetInt32());
+
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri, version = 1, text = "function Get-IndexOpen {}", languageId = "powershell" } });
+            Assert.Equal("Get-IndexOpen", (await SearchAsync()).GetProperty("name").GetString());
+            await server.SendAsync("textDocument/didClose", null, new { textDocument = new { uri } });
+            Assert.Equal("Get-IndexDisk", (await SearchAsync()).GetProperty("name").GetString());
+
+            var modified = File.GetLastWriteTimeUtc(path);
+            await File.WriteAllTextAsync(path, text.Replace("IndexDisk", "IndexSave", StringComparison.Ordinal));
+            File.SetLastWriteTimeUtc(path, modified);
+            await server.SendAsync("workspace/didChangeWatchedFiles", null, new { changes = new[] { new { uri, type = 2 } } });
+            Assert.Equal("Get-IndexSave", (await SearchAsync()).GetProperty("name").GetString());
+
+            await server.SendAsync("workspace/didChangeWorkspaceFolders", null,
+                new { @event = new { added = new[] { newFolder }, removed = new[] { oldFolder } } });
+            Assert.Equal("Get-IndexNext", (await SearchAsync()).GetProperty("name").GetString());
+            await server.ShutdownAsync();
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task WorkspaceFunctionSymbolsRetainNestedFiltersAndExtentsOnMalformedDiskScripts()
+    {
+        var directory = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"workspace-functions-{Guid.NewGuid():N}"));
+        try
+        {
+            string path = Path.Combine(directory.FullName, "script.ps1");
+            string uri = new Uri(path).AbsoluteUri;
+            const string filter = "filter Get-WsFnNested { $_ }";
+            await File.WriteAllTextAsync(path, "function Get-WsFnOuter {\r\n" +
+                $"    {filter}\r\n}}\r\n# function Get-WsFnComment {{}}\r\nfunction Unrelated {{");
+
+            await using var server = new NativeServer();
+            await server.InitializeAsync(workspaceUris: [new Uri(directory.FullName).AbsoluteUri]);
+            var matches = (await server.RequestAsync("workspace/symbol", new { query = " wsfn " })).EnumerateArray().ToArray();
+            Assert.Equal(new[] { "Get-WsFnOuter", "Get-WsFnNested" },
+                matches.Select(symbol => symbol.GetProperty("name").GetString()));
+            Assert.Equal(12, matches[1].GetProperty("kind").GetInt32());
+            var location = matches[1].GetProperty("location");
+            Assert.Equal(uri, location.GetProperty("uri").GetString());
+            Assert.Equal(JsonSerializer.Serialize(Range(1, 4, 1, 4 + filter.Length)), location.GetProperty("range").GetRawText());
+            await server.ShutdownAsync();
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task DocumentLinksResolveAgainstTheScriptDirectoryAndTrackUnsavedChanges()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        string directory = Path.GetTempPath();
+        var uri = new Uri(Path.Combine(directory, "consumer.ps1")).AbsoluteUri;
+        var textDocument = new { uri };
+        const string text = ". \"$PSScriptRoot/old.ps1\"\r\n";
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri, version = 1, text, languageId = "powershell" } });
+
+        var links = (await server.RequestAsync("textDocument/documentLink", new { textDocument })).EnumerateArray().ToArray();
+        var link = Assert.Single(links);
+        Assert.Equal(new Uri(Path.Combine(directory, "old.ps1")).AbsoluteUri, link.GetProperty("target").GetString());
+        Assert.Equal(JsonSerializer.Serialize(Range(0, 2, 0, 25)), link.GetProperty("range").GetRawText());
+
+        await server.SendAsync("textDocument/didChange", null, new
+        {
+            textDocument = new { uri, version = 2 },
+            contentChanges = new[] { new { text = ". \"${PSScriptRoot}/new.ps1\"" } },
+        });
+        var edited = Assert.Single((await server.RequestAsync("textDocument/documentLink", new { textDocument })).EnumerateArray());
+        Assert.Equal(new Uri(Path.Combine(directory, "new.ps1")).AbsoluteUri, edited.GetProperty("target").GetString());
+        Assert.Empty((await server.RequestAsync("textDocument/documentLink",
+            new { textDocument = new { uri = "untitled:Untitled-1" } })).EnumerateArray());
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task SignatureHelpHighlightsAnExactNamedParameterOfAUniqueLocalFunction()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        var textDocument = new { uri = Uri };
+        const string text = "function Get-Example { param([string] $Name, [switch] $Mode) }\n" +
+            "get-example -MODE\nget-example -Mo\nfunction Nested { get-example -Mode }\n& $command\nif (";
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text, languageId = "powershell" } });
+
+        var help = await server.RequestAsync("textDocument/signatureHelp", new { textDocument, position = new { line = 1, character = 17 } });
+        Assert.Equal(0, help.GetProperty("activeSignature").GetInt32());
+        Assert.Equal(1, help.GetProperty("activeParameter").GetInt32());
+        var signature = Assert.Single(help.GetProperty("signatures").EnumerateArray());
+        Assert.Equal("Get-Example -Name -Mode", signature.GetProperty("label").GetString());
+        Assert.Equal<string?>(["-Name", "-Mode"], signature.GetProperty("parameters").EnumerateArray()
+            .Select(parameter => parameter.GetProperty("label").GetString()));
+        foreach (var (line, character) in new[] { (2, 15), (3, 34) })
+        {
+            var unresolved = await server.RequestAsync("textDocument/signatureHelp", new { textDocument, position = new { line, character } });
+            Assert.Equal(JsonValueKind.Null, unresolved.ValueKind);
+        }
+        await server.ShutdownAsync();
+    }
+
+    [Theory]
+    [InlineData("utf-8")]
+    [InlineData("utf-16")]
+    public async Task SignatureHelpUsesExactPositionalLiteralSpans(string encoding)
+    {
+        await using var server = new NativeServer();
+        await InitializePositionEncodingAsync(server, [encoding], encoding);
+        var textDocument = new { uri = Uri };
+        const string call = "show-pair 'a🦚 b'   42  ";
+        const string text = "function Show-Pair($First, $Second) {}\r\n" + call + "\r\n";
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text } });
+
+        int firstStart = call.IndexOf('\'');
+        int firstEnd = call.LastIndexOf('\'') + 1;
+        int secondStart = call.IndexOf("42", StringComparison.Ordinal);
+        int secondEnd = secondStart + 2;
+        foreach (var (index, active) in new (int, int?)[]
+        {
+            (firstStart - 1, null), (firstStart, 0), (firstEnd - 2, 0), (firstEnd, 0),
+            (firstEnd + 1, null), (secondStart, 1), (secondEnd, 1), (secondEnd + 1, null),
+        })
+        {
+            int character = Column(index);
+            var help = await server.RequestAsync("textDocument/signatureHelp",
+                new { textDocument, position = new { line = 1, character } });
+            if (active is null)
+            {
+                Assert.Equal(JsonValueKind.Null, help.ValueKind);
+                continue;
+            }
+            Assert.Equal(0, help.GetProperty("activeSignature").GetInt32());
+            Assert.Equal(active.Value, help.GetProperty("activeParameter").GetInt32());
+            var signature = Assert.Single(help.GetProperty("signatures").EnumerateArray());
+            Assert.Equal("Show-Pair -First -Second", signature.GetProperty("label").GetString());
+            Assert.Equal<string?>(["-First", "-Second"], signature.GetProperty("parameters").EnumerateArray()
+                .Select(parameter => parameter.GetProperty("label").GetString()));
+        }
+
+        var inlays = await server.RequestAsync("textDocument/inlayHint",
+            new { textDocument, range = Range(1, Column(firstEnd), 1, Column(secondEnd)) });
+        var second = Assert.Single(inlays.EnumerateArray());
+        Assert.Equal("-Second:", second.GetProperty("label").GetString());
+        Assert.Equal(Column(secondStart), second.GetProperty("position").GetProperty("character").GetInt32());
+        await server.ShutdownAsync();
+
+        int Column(int index) => encoding == "utf-8" ? Encoding.UTF8.GetByteCount(call.AsSpan(0, index)) : index;
+    }
+
+    [Fact]
+    public async Task SignatureHelpDoesNotGuessUnsupportedPositionalArguments()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        const string simple = "function Show-Pair($First, $Second) {}";
+        var cases = new (string Declaration, string Usage, string Suffix)[]
+        {
+            (simple, "Show-Pair 'apple' $(Get-Date)", ""),
+            (simple, "Show-Pair 'apple' @options", ""),
+            (simple, "Show-Pair 'apple' -Second 42", ""),
+            (simple, "Show-Pair 'apple' 42 43", ""),
+            (simple, "Show-Pair 'apple' -42", ""),
+            (simple, "Show-Pair 'apple' | Write-Output", ""),
+            (simple, "Show-Pair 'apple' > out.txt", ""),
+            (simple, "function Nested { Show-Pair 'apple' }", ""),
+            (simple + "; " + simple, "Show-Pair 'apple'", ""),
+            ("function Show-Pair { [CmdletBinding()] param($First, $Second) }", "Show-Pair 'apple'", ""),
+            ("function Show-Pair { param($First) dynamicparam {} }", "Show-Pair 'apple'", ""),
+            (simple, "Show-Pair 'apple'", "\n& $command"),
+            (simple, "Show-Pair 'apple'", "\nif ("),
+        };
+        for (int i = 0; i < cases.Length; i++)
+        {
+            var (declaration, usage, suffix) = cases[i];
+            var textDocument = new { uri = $"untitled:PositionalSignature{i}" };
+            await server.SendAsync("textDocument/didOpen", null, new
+            {
+                textDocument = new { textDocument.uri, version = 1, text = $"{declaration}\n{usage}{suffix}" },
+            });
+            var reply = await server.RequestAsync("textDocument/signatureHelp", new
+            {
+                textDocument, position = new { line = 1, character = usage.IndexOf("'apple'", StringComparison.Ordinal) + 2 },
+            });
+            Assert.Equal(JsonValueKind.Null, reply.ValueKind);
+        }
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task DefinitionUsesTheDeclaredParameterRangeAfterUnsavedUtf8Edits()
+    {
+        await using var server = new NativeServer();
+        await server.RequestAsync("initialize", new
+        {
+            capabilities = new
+            {
+                general = new { positionEncodings = new[] { "utf-8" } },
+                textDocument = new { diagnostic = new { } },
+            },
+        });
+        await server.SendAsync("initialized", null, new { });
+        var textDocument = new { uri = Uri };
+        const string call = "show-options -nAME:'value'";
+        const string initial = "function Show-Options($Label = '🦚', $Name) {}";
+        const string edited = "function Show-Options { param($Label = '🦚', [string] $Name) }";
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text = $"{initial}\r\n{call}" } });
+        await CheckTargetAsync(initial);
+        await server.SendAsync("textDocument/didChange", null, new
+        {
+            textDocument = new { uri = Uri, version = 2 },
+            contentChanges = new[] { new { text = $"{edited}\r\n{call}" } },
+        });
+        await CheckTargetAsync(edited);
+
+        int colon = call.IndexOf(':');
+        foreach (int character in new[] { colon, colon + 1 })
+            Assert.Equal(JsonValueKind.Null, (await NavigateAsync("textDocument/definition", character)).ValueKind);
+        Assert.Equal(JsonValueKind.Null, (await NavigateAsync("textDocument/declaration", colon - 1)).ValueKind);
+        await server.ShutdownAsync();
+
+        async Task CheckTargetAsync(string declaration)
+        {
+            var definition = await NavigateAsync("textDocument/definition", call.IndexOf("-nAME", StringComparison.Ordinal) + 1);
+            Assert.Equal(Uri, definition.GetProperty("uri").GetString());
+            int column = Encoding.UTF8.GetByteCount(declaration.AsSpan(0, declaration.IndexOf("$Name", StringComparison.Ordinal)));
+            Assert.Equal(JsonSerializer.Serialize(Range(0, column, 0, column + "$Name".Length)),
+                definition.GetProperty("range").GetRawText());
+        }
+
+        Task<JsonElement> NavigateAsync(string method, int character) =>
+            server.RequestAsync(method, new { textDocument, position = new { line = 1, character } });
+    }
+
+    [Fact]
+    public async Task DefinitionDoesNotGuessParameterBindings()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        var cases = new (string Declaration, string Usage, string Argument)[]
+        {
+            ("function Show-Options { param([Alias('Other')] $Name) }", "Show-Options -Other", "-Other"),
+            ("function Show-Options($Name) {}", "Show-Options -Na", "-Na"),
+            ("function Show-Options($Name) {}", "Show-Options @options -Name", "-Name"),
+            ("function Show-Options($Name) {}", "function Nested { Show-Options -Name }", "-Name"),
+            ("function Show-Options($Name) {}; function Show-Options($Name) {}", "Show-Options -Name", "-Name"),
+            ("function Show-Options { param($Name) dynamicparam {} }", "Show-Options -Name", "-Name"),
+            ("function Show-Options($Name) {}; & $command", "Show-Options -Name", "-Name"),
+            ("function Show-Options($Name) {}; if (", "Show-Options -Name", "-Name"),
+        };
+        for (int i = 0; i < cases.Length; i++)
+        {
+            var (declaration, usage, argument) = cases[i];
+            var textDocument = new { uri = $"untitled:ParameterDefinition{i}" };
+            await server.SendAsync("textDocument/didOpen", null, new
+            {
+                textDocument = new { textDocument.uri, version = 1, text = $"{declaration}\n{usage}" },
+            });
+            var reply = await server.RequestAsync("textDocument/definition", new
+            {
+                textDocument, position = new { line = 1, character = usage.IndexOf(argument, StringComparison.Ordinal) + 1 },
+            });
+            Assert.Equal(JsonValueKind.Null, reply.ValueKind);
+        }
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task LocalRenameIsVersionedAndDeclinesNameConflictsAndUnresolvedCalls()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        var textDocument = new { uri = Uri };
+        var position = new { line = 1, character = 5 };
+        await server.SendAsync("textDocument/didOpen", null, new
+        {
+            textDocument = new
+            {
+                uri = Uri, version = 1, languageId = "powershell",
+                text = "function Get-Before {}\nGET-BEFORE\nfunction Get-Taken {}\n",
+            },
+        });
+
+        var prepare = await server.RequestAsync("textDocument/prepareRename", new { textDocument, position });
+        Assert.Equal("GET-BEFORE", prepare.GetProperty("placeholder").GetString());
+        Assert.Equal(JsonSerializer.Serialize(Range(1, 0, 1, 10)), prepare.GetProperty("range").GetRawText());
+        var rename = await server.RequestAsync("textDocument/rename", new { textDocument, position, newName = "Get-After" });
+        var change = Assert.Single(rename.GetProperty("documentChanges").EnumerateArray());
+        Assert.Equal(1, change.GetProperty("textDocument").GetProperty("version").GetInt32());
+        var edits = change.GetProperty("edits").EnumerateArray().ToArray();
+        Assert.Equal(2, edits.Length);
+        Assert.All(edits, edit => Assert.Equal("Get-After", edit.GetProperty("newText").GetString()));
+        Assert.Equal(JsonSerializer.Serialize(Range(0, 9, 0, 19)), edits[0].GetProperty("range").GetRawText());
+        Assert.Equal(JsonSerializer.Serialize(Range(1, 0, 1, 10)), edits[1].GetProperty("range").GetRawText());
+
+        var conflict = await server.ExchangeAsync("textDocument/rename", new { textDocument, position, newName = "Get-Taken" });
+        Assert.Equal(-32803, conflict.GetProperty("error").GetProperty("code").GetInt32());
+        var invalid = await server.ExchangeAsync("textDocument/rename", new { textDocument, position, newName = "if ($true)" });
+        Assert.Equal(-32602, invalid.GetProperty("error").GetProperty("code").GetInt32());
+
+        foreach (var (version, unsupported) in new[] { (2, "function Nested { Get-Before }"), (3, "& ('Get-' + 'Before')") })
+        {
+            await server.SendAsync("textDocument/didChange", null, new
+            {
+                textDocument = new { uri = Uri, version },
+                contentChanges = new[] { new { text = $"function Get-Before {{}}\nGet-Before\n{unsupported}" } },
+            });
+            Assert.Equal(JsonValueKind.Null,
+                (await server.RequestAsync("textDocument/prepareRename", new { textDocument, position })).ValueKind);
+        }
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task FormattingSupportsDocumentsAndDisjointRangesWithoutTouchingMultilineTokens()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        var textDocument = new { uri = Uri };
+        var options = new { tabSize = 2, insertSpaces = true };
+        await server.SendAsync("textDocument/didOpen", null, new
+        {
+            textDocument = new
+            {
+                uri = Uri, version = 1, languageId = "powershell",
+                text = "if ($true) {\r\n$word = @'\r\n  😀\r\n'@\r\nWrite-Output $word\r\n}\r\n",
+            },
+        });
+
+        var document = await server.RequestAsync("textDocument/formatting", new { textDocument, options });
+        var edits = document.EnumerateArray().ToArray();
+        Assert.Equal(2, edits.Length);
+        Assert.Equal(JsonSerializer.Serialize(Range(1, 0, 1, 0)), edits[0].GetProperty("range").GetRawText());
+        Assert.Equal(JsonSerializer.Serialize(Range(4, 0, 4, 0)), edits[1].GetProperty("range").GetRawText());
+        Assert.All(edits, edit => Assert.Equal("  ", edit.GetProperty("newText").GetString()));
+
+        var range = Range(1, 0, 3, 0);
+        var single = await server.RequestAsync("textDocument/rangeFormatting", new { textDocument, options, range });
+        Assert.Equal(edits[0].GetRawText(), Assert.Single(single.EnumerateArray()).GetRawText());
+        var multiple = await server.RequestAsync("textDocument/rangesFormatting",
+            new { textDocument, options, ranges = new[] { Range(4, 0, 5, 0), range, Range(1, 0, 2, 0) } });
+        Assert.Equal(document.GetRawText(), multiple.GetRawText());
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task EditorsWithoutPullDiagnosticsReceiveOnlyCurrentVersionAndClearOnClose()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync(pullDiagnostics: false);
+        var textDocument = new { uri = Uri };
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text = "function Broken {", languageId = "powershell" } });
+        var opened = await server.ReadPublishedDiagnosticsAsync();
+        Assert.Equal(Uri, opened.GetProperty("uri").GetString());
+        Assert.Equal(1, opened.GetProperty("version").GetInt32());
+        Assert.NotEmpty(opened.GetProperty("diagnostics").EnumerateArray());
+
+        await server.SendAsync("textDocument/didChange", null, new
+        {
+            textDocument = new { uri = Uri, version = 2 },
+            contentChanges = new[] { new { text = "function BrokenAgain {" } },
+        });
+        await server.SendAsync("textDocument/didChange", null, new
+        {
+            textDocument = new { uri = Uri, version = 3 },
+            contentChanges = new[] { new { text = "function Fixed {}" } },
+        });
+        var edited = await server.ReadPublishedDiagnosticsAsync();
+        Assert.Equal(3, edited.GetProperty("version").GetInt32());
+        Assert.Empty(edited.GetProperty("diagnostics").EnumerateArray());
+
+        await server.SendAsync("textDocument/didChange", null, new
+        {
+            textDocument = new { uri = Uri, version = 4 },
+            contentChanges = new[] { new { text = "function Broken {" } },
+        });
+        Assert.NotEmpty((await server.ReadPublishedDiagnosticsAsync()).GetProperty("diagnostics").EnumerateArray());
+        await server.SendAsync("textDocument/didClose", null, new { textDocument });
+        var closed = await server.ReadPublishedDiagnosticsAsync();
+        Assert.Equal(Uri, closed.GetProperty("uri").GetString());
+        Assert.Empty(closed.GetProperty("diagnostics").EnumerateArray());
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task ClosingBraceQuickFixIsVersionedAndDoesNotGuessWhenMultipleErrorsExist()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        var textDocument = new { uri = Uri };
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text = "function Missing {\r\n", languageId = "powershell" } });
+        var request = new { textDocument, range = Range(0, 17, 0, 18), context = new { only = new[] { "quickfix" } } };
+        var actions = await server.RequestAsync("textDocument/codeAction", request);
+        var action = Assert.Single(actions.EnumerateArray());
+        var change = Assert.Single(action.GetProperty("edit").GetProperty("documentChanges").EnumerateArray());
+        Assert.Equal(Uri, change.GetProperty("textDocument").GetProperty("uri").GetString());
+        Assert.Equal(1, change.GetProperty("textDocument").GetProperty("version").GetInt32());
+        var edit = Assert.Single(change.GetProperty("edits").EnumerateArray());
+        Assert.Equal(JsonSerializer.Serialize(Range(1, 0, 1, 0)), edit.GetProperty("range").GetRawText());
+        Assert.Equal("}\r\n", edit.GetProperty("newText").GetString());
+
+        await server.SendAsync("textDocument/didChange", null, new
+        {
+            textDocument = new { uri = Uri, version = 2 },
+            contentChanges = new[] { new { text = "function Missing { if ($true) {" } },
+        });
+        Assert.Empty((await server.RequestAsync("textDocument/codeAction", request)).EnumerateArray());
+        await server.ShutdownAsync();
+    }
+
+    [Theory]
+    [InlineData("$value = (1 + 2 # preserve this comment", "\n)")]
+    [InlineData("$value = @(1, 2\r\n", ")\r\n")]
+    public async Task ClosingParenthesisQuickFixPreservesTheLineAndClearsTheDiagnostic(string text, string expected)
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        var textDocument = new { uri = Uri };
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text } });
+        var diagnostic = Assert.Single((await server.RequestAsync("textDocument/diagnostic", new { textDocument }))
+            .GetProperty("items").EnumerateArray());
+        var actions = await server.RequestAsync("textDocument/codeAction",
+            new { textDocument, range = diagnostic.GetProperty("range"), context = new { only = new[] { "quickfix" } } });
+        var action = Assert.Single(actions.EnumerateArray());
+        var change = Assert.Single(action.GetProperty("edit").GetProperty("documentChanges").EnumerateArray());
+        var edit = Assert.Single(change.GetProperty("edits").EnumerateArray());
+        Assert.Equal(expected, edit.GetProperty("newText").GetString());
+        await server.SendAsync("textDocument/didChange", null, new
+        {
+            textDocument = new { uri = Uri, version = 2 },
+            contentChanges = new[] { new { range = edit.GetProperty("range"), text = expected } },
+        });
+        Assert.Empty((await server.RequestAsync("textDocument/diagnostic", new { textDocument }))
+            .GetProperty("items").EnumerateArray());
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task ClosingBracketQuickFixIsVersionedAndRequiresSuccessfulReparse()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        var textDocument = new { uri = Uri };
+        const string text = "$items[0";
+
+        async Task<JsonElement> DiagnosticsAsync() =>
+            (await server.RequestAsync("textDocument/diagnostic", new { textDocument })).GetProperty("items");
+        Task<JsonElement> QuickFixesAsync(JsonElement diagnostic) =>
+            server.RequestAsync("textDocument/codeAction",
+                new { textDocument, range = diagnostic.GetProperty("range"), context = new { only = new[] { "quickfix" } } });
+
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 7, text, languageId = "powershell" } });
+        var diagnostic = Assert.Single((await DiagnosticsAsync()).EnumerateArray());
+        Assert.Equal("MissingEndSquareBracket", diagnostic.GetProperty("code").GetString());
+        var action = Assert.Single((await QuickFixesAsync(diagnostic)).EnumerateArray());
+        Assert.Equal("Insert closing bracket at end of file", action.GetProperty("title").GetString());
+        Assert.Equal("quickfix", action.GetProperty("kind").GetString());
+        Assert.Equal(diagnostic.GetRawText(), Assert.Single(action.GetProperty("diagnostics").EnumerateArray()).GetRawText());
+
+        var change = Assert.Single(action.GetProperty("edit").GetProperty("documentChanges").EnumerateArray());
+        Assert.Equal(Uri, change.GetProperty("textDocument").GetProperty("uri").GetString());
+        Assert.Equal(7, change.GetProperty("textDocument").GetProperty("version").GetInt32());
+        var edit = Assert.Single(change.GetProperty("edits").EnumerateArray());
+        var range = edit.GetProperty("range");
+        var newText = edit.GetProperty("newText").GetString();
+        Assert.Equal(JsonSerializer.Serialize(Range(0, text.Length, 0, text.Length)), range.GetRawText());
+        Assert.Equal("\n]", newText);
+
+        await server.SendAsync("textDocument/didChange", null, new
+        {
+            textDocument = new { uri = Uri, version = 8 },
+            contentChanges = new[] { new { range, text = newText } },
+        });
+        Assert.Empty((await DiagnosticsAsync()).EnumerateArray());
+
+        await server.SendAsync("textDocument/didChange", null, new
+        {
+            textDocument = new { uri = Uri, version = 9 },
+            contentChanges = new[] { new { text = "$items[0; Write-Output 1" } },
+        });
+        var notAtEof = Assert.Single((await DiagnosticsAsync()).EnumerateArray());
+        Assert.Equal("MissingEndSquareBracket", notAtEof.GetProperty("code").GetString());
+        Assert.Empty((await QuickFixesAsync(notAtEof)).EnumerateArray());
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task SemanticTokensUseUtf16AndDeltasMatchAFullResult()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        var textDocument = new { uri = Uri };
+        await server.SendAsync("textDocument/didOpen", null, new
+        {
+            textDocument = new { uri = Uri, version = 1, text = "$word = @'\r\n😀\r\n'@\r\n", languageId = "powershell" },
+        });
+        var full = await server.RequestAsync("textDocument/semanticTokens/full", new { textDocument });
+        var range = await server.RequestAsync("textDocument/semanticTokens/range", new { textDocument, range = Range(1, 0, 1, 2) });
+        Assert.Equal([1, 0, 2, 2, 0], TokenData(range));
+
+        await server.SendAsync("textDocument/didChange", null, new
+        {
+            textDocument = new { uri = Uri, version = 2 },
+            contentChanges = new[] { new { text = "$word = 42\r\n" } },
+        });
+        var delta = await server.RequestAsync("textDocument/semanticTokens/full/delta",
+            new { textDocument, previousResultId = full.GetProperty("resultId").GetString() });
+        var rebuilt = TokenData(full).ToList();
+        foreach (var edit in delta.GetProperty("edits").EnumerateArray())
+        {
+            int start = edit.GetProperty("start").GetInt32();
+            rebuilt.RemoveRange(start, edit.GetProperty("deleteCount").GetInt32());
+            rebuilt.InsertRange(start, TokenData(edit));
+        }
+
+        Assert.Equal([0, 0, 5, 5, 0, 0, 6, 1, 4, 0, 0, 2, 2, 3, 0], rebuilt);
+        Assert.Equal(rebuilt, TokenData(await server.RequestAsync("textDocument/semanticTokens/full", new { textDocument })));
+        await server.ShutdownAsync();
+    }
+
+    private static int[] TokenData(JsonElement result) =>
+        result.GetProperty("data").EnumerateArray().Select(static item => item.GetInt32()).ToArray();
+
+    [Fact]
+    public async Task FunctionNavigationUsesTheCurrentDocumentAndIgnoresAmbiguousCalls()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        var textDocument = new { uri = Uri };
+        const string script = "function Get-Thing {}\r\n'😀'; get-thing\r\n& 'get-thing'\r\nfunction Other { Get-Thing }\r\n";
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text = script, languageId = "powershell" } });
+
+        var position = new { line = 1, character = 7 };
+        var definition = await server.RequestAsync("textDocument/definition", new { textDocument, position });
+        Assert.Equal(Uri, definition.GetProperty("uri").GetString());
+        Assert.Equal(JsonSerializer.Serialize(Range(0, 9, 0, 18)), definition.GetProperty("range").GetRawText());
+        var hover = await server.RequestAsync("textDocument/hover", new { textDocument, position });
+        Assert.Equal(JsonSerializer.Serialize(Range(1, 6, 1, 15)), hover.GetProperty("range").GetRawText());
+        Assert.Contains("Get-Thing", hover.GetProperty("contents").GetProperty("value").GetString());
+
+        var references = await server.RequestAsync("textDocument/references",
+            new { textDocument, position, context = new { includeDeclaration = false } });
+        Assert.Equal(hover.GetProperty("range").GetRawText(),
+            Assert.Single(references.EnumerateArray()).GetProperty("range").GetRawText());
+        var highlights = await server.RequestAsync("textDocument/documentHighlight", new { textDocument, position });
+        Assert.Equal([2, 3], highlights.EnumerateArray().Select(item => item.GetProperty("kind").GetInt32()).Order());
+
+        await server.SendAsync("textDocument/didChange", null, new
+        {
+            textDocument = new { uri = Uri, version = 2 },
+            contentChanges = new[] { new { text = script + "function script:Get-Thing {}\r\n" } },
+        });
+        Assert.Equal(JsonValueKind.Null,
+            (await server.RequestAsync("textDocument/definition", new { textDocument, position })).ValueKind);
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task SelectionRangesReturnNestedAstSpansForEachCursor()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        var textDocument = new { uri = Uri };
+        const string script = "function Get-Thing {\r\n  if ($true) {\r\n    '😀text'\r\n  }\r\n}\r\n";
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text = script, languageId = "powershell" } });
+
+        var selections = (await server.RequestAsync("textDocument/selectionRange", new
+        {
+            textDocument,
+            positions = new[] { new { line = 2, character = 7 }, new { line = 5, character = 0 } },
+        })).EnumerateArray().ToArray();
+        Assert.Equal(2, selections.Length);
+        var cursor = selections[0];
+        foreach (var range in new[] { Range(2, 4, 2, 12), Range(1, 13, 3, 3), Range(0, 0, 4, 1), Range(0, 0, 5, 0) })
+        {
+            Assert.Equal(JsonSerializer.Serialize(range), cursor.GetProperty("range").GetRawText());
+            if (cursor.TryGetProperty("parent", out var parent))
+                cursor = parent;
+        }
+        Assert.False(cursor.TryGetProperty("parent", out _));
+        Assert.Equal(cursor.GetRawText(), selections[1].GetRawText());
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task CompletionReplacesOnlyTheCommandHeadWithAScriptLocalFunction()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync(completionItemDefaults: ["editRange"]);
+        var textDocument = new { uri = Uri };
+        const string script = "function Get-Thing {}\nget-ThOld\nWrite-Output get-Th\nfunction Other { function Get-Third {} }\n";
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text = script, languageId = "powershell" } });
+
+        var matches = await server.RequestAsync("textDocument/completion",
+            new { textDocument, position = new { line = 1, character = 6 } });
+        var completion = Assert.Single(matches.EnumerateArray());
+        Assert.Equal("Get-Thing", completion.GetProperty("label").GetString());
+        var edit = completion.GetProperty("textEdit");
+        Assert.Equal("Get-Thing", edit.GetProperty("newText").GetString());
+        Assert.Equal(JsonSerializer.Serialize(Range(1, 0, 1, 9)), edit.GetProperty("range").GetRawText());
+
+        var argument = await server.RequestAsync("textDocument/completion",
+            new { textDocument, position = new { line = 2, character = 19 } });
+        Assert.Empty(argument.EnumerateArray());
+        await server.ShutdownAsync();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompletionOffersStaticNamedParametersWithNegotiatedEdits(bool compact)
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync(completionItemDefaults: compact ? ["editRange", "data"] : null,
+            completionResolveProperties: ["documentation"], completionApplyKindSupport: true);
+        var textDocument = new { uri = Uri };
+        const string text = "function Show-Selection($Namespace, $Count, $Name) {}\nshow-selection -nA 'unchanged'";
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text, languageId = "powershell" } });
+
+        var range = Range(1, 15, 1, 18);
+        string[] labels = ["-Name", "-Namespace"];
+        const string detail = "Parameter of Show-Selection";
+        var expected = compact ? JsonSerializer.SerializeToElement(new
+        {
+            isIncomplete = false,
+            itemDefaults = new { editRange = range },
+            items = labels.Select(label => new { label, kind = 5, detail }),
+        }) : JsonSerializer.SerializeToElement(labels.Select(label =>
+            new { label, kind = 5, detail, textEdit = new { range, newText = label } }));
+        var result = await server.RequestAsync("textDocument/completion",
+            new { textDocument, position = new { line = 1, character = 18 } });
+        Assert.True(JsonElement.DeepEquals(expected, result), result.GetRawText());
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task CompletionReplacesOnlyTheStaticParameterNameAndOmitsAlreadySuppliedNames()
+    {
+        await using var server = new NativeServer();
+        await InitializePositionEncodingAsync(server, ["utf-8"], "utf-8");
+        var textDocument = new { uri = Uri };
+        const string text = "function Show-Selection { param($Name, $Namespace, $Count) }\r\n" +
+            "'é😀'; Show-Selection -naOld:'keep' -nAMESPACE 'other' -Count 1; 'after'";
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text, languageId = "powershell" } });
+
+        var result = await server.RequestAsync("textDocument/completion",
+            new { textDocument, position = new { line = 1, character = 28 } });
+        var item = Assert.Single(result.EnumerateArray());
+        Assert.Equal("-Name", item.GetProperty("label").GetString());
+        var edit = item.GetProperty("textEdit");
+        Assert.Equal(JsonSerializer.Serialize(Range(1, 25, 1, 31)), edit.GetProperty("range").GetRawText());
+        Assert.Equal("-Name", edit.GetProperty("newText").GetString());
+
+        var value = await server.RequestAsync("textDocument/completion",
+            new { textDocument, position = new { line = 1, character = 35 } });
+        Assert.Empty(value.EnumerateArray());
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task CompletionAndSignatureHelpShareTheScriptScopeInsideParentheses()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        var textDocument = new { uri = Uri };
+        const string prefix = "Write-Output (Show-Selection -Na";
+        const string text = "function Show-Selection($Name) {}\n" + prefix + "me 'unchanged')";
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text, languageId = "powershell" } });
+
+        var signature = await server.RequestAsync("textDocument/signatureHelp",
+            new { textDocument, position = new { line = 1, character = prefix.Length + 2 } });
+        Assert.Equal("Show-Selection -Name",
+            Assert.Single(signature.GetProperty("signatures").EnumerateArray()).GetProperty("label").GetString());
+        var completions = await server.RequestAsync("textDocument/completion",
+            new { textDocument, position = new { line = 1, character = prefix.Length } });
+        var edit = Assert.Single(completions.EnumerateArray()).GetProperty("textEdit");
+        Assert.Equal("-Name", edit.GetProperty("newText").GetString());
+        Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(Range(1, prefix.Length - 3, 1, prefix.Length + 2)),
+            edit.GetProperty("range")));
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task CompletionDeclinesStaticParameterSuggestionsOutsideBareLocalCalls()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        var textDocument = new { uri = Uri };
+        string[] calls =
+        [
+            "Show-Selection '-na|'",
+            "Show-Selection -Unsafe|",
+            "Unknown-Command -na|",
+            @"OtherModule\Show-Selection -na|",
+            "Show-Duplicate -na|",
+            "function Nested { Show-Selection -na| }",
+        ];
+        string text = "function Show-Selection($Name, ${Unsafe-name}) {}\n" +
+            "function Show-Duplicate($Name) {}\nfunction show-duplicate($Name) {}\n" +
+            string.Join('\n', calls.Select(call => call.Replace("|", "")));
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text, languageId = "powershell" } });
+
+        for (int i = 0; i < calls.Length; i++)
+        {
+            var result = await server.RequestAsync("textDocument/completion",
+                new { textDocument, position = new { line = i + 3, character = calls[i].IndexOf('|') } });
+            Assert.Empty(result.EnumerateArray());
+        }
+        await server.ShutdownAsync();
+    }
+
+    [Theory]
+    [InlineData("& $command")]
+    [InlineData("function Incomplete {")]
+    [InlineData("using module './helper.psm1'")]
+    public async Task CompletionDeclinesStaticParametersWhenAnalysisIsUnreliable(string unsupported)
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        var textDocument = new { uri = Uri };
+        string text = $"function Show-Selection($Name) {{}}\nShow-Selection -na\n{unsupported}";
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text, languageId = "powershell" } });
+
+        var result = await server.RequestAsync("textDocument/completion",
+            new { textDocument, position = new { line = 1, character = 18 } });
+        Assert.Empty(result.EnumerateArray());
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task NegotiatedCompletionEditRangeShrinksTheNativePayload()
+    {
+        const int count = 100;
+        const string detail = "Function in this document";
+        var names = Enumerable.Range(0, count).Select(i => $"Get-Compact{i:D3}").ToArray();
+        var script = string.Concat(names.Select(name => $"function {name} {{}}\n")) + "Get-ComOld -Name unchanged\n";
+        var range = Range(count, 0, count, 10);
+        var legacy = JsonSerializer.SerializeToElement(names.Select(label =>
+            new { label, kind = 3, detail, textEdit = new { range, newText = label } }));
+        var compact = JsonSerializer.SerializeToElement(new
+        {
+            isIncomplete = false,
+            itemDefaults = new { editRange = range },
+            items = names.Select(label => new { label, kind = 3, detail }),
+        });
+
+        var noDefaults = await CompleteAsync(null);
+        var otherDefaults = await CompleteAsync(["commitCharacters", "data"]);
+        var withEditRange = await CompleteAsync(["commitCharacters", "editRange", "data"]);
+        Assert.True(JsonElement.DeepEquals(legacy, noDefaults), noDefaults.GetRawText());
+        Assert.True(JsonElement.DeepEquals(legacy, otherDefaults), otherDefaults.GetRawText());
+        Assert.True(JsonElement.DeepEquals(compact, withEditRange), withEditRange.GetRawText());
+
+        int legacyBytes = Encoding.UTF8.GetByteCount(noDefaults.GetRawText());
+        int compactBytes = Encoding.UTF8.GetByteCount(withEditRange.GetRawText());
+        output.WriteLine($"{count} local completions: {legacyBytes} legacy result bytes, {compactBytes} negotiated result bytes.");
+        Assert.True(compactBytes <= legacyBytes / 2);
+
+        async Task<JsonElement> CompleteAsync(string[]? defaults)
+        {
+            await using var server = new NativeServer();
+            await server.InitializeAsync(completionItemDefaults: defaults);
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri = Uri, version = 1, text = script, languageId = "powershell" } });
+            var matches = await server.RequestAsync("textDocument/completion",
+                new { textDocument = new { uri = Uri }, position = new { line = count, character = 7 } });
+            await server.ShutdownAsync();
+            return matches;
+        }
+    }
+
+    [Theory]
+    [InlineData(new[] { "editRange", "data" }, false, true)]
+    [InlineData(new[] { "editRange" }, true, true)]
+    [InlineData(new[] { "data" }, true, true)]
+    [InlineData(new[] { "editRange", "data" }, true, false)]
+    public async Task CompletionDataMergeRequiresBothDefaultsAndApplyKindSupport(string[] defaults, bool applyKind, bool resolves)
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync(completionItemDefaults: defaults,
+            completionResolveProperties: resolves ? ["documentation"] : ["detail"], completionApplyKindSupport: applyKind);
+        var textDocument = new { uri = Uri };
+        const string text = "function Get-MergeFirst($First) {}\nfunction Get-MergeSecond($Second) {}\nGet-MerOld";
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text, languageId = "powershell" } });
+
+        var result = await server.RequestAsync("textDocument/completion",
+            new { textDocument, position = new { line = 2, character = 7 } });
+        bool compact = defaults.Contains("editRange");
+        if (compact)
+        {
+            Assert.False(result.TryGetProperty("applyKind", out _));
+            Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(new { editRange = Range(2, 0, 2, 10) }),
+                result.GetProperty("itemDefaults")));
+        }
+        var items = (compact ? result.GetProperty("items") : result).EnumerateArray().ToArray();
+        Assert.Equal(2, items.Length);
+        foreach (var item in items)
+        {
+            Assert.Equal(!compact, item.TryGetProperty("textEdit", out _));
+            Assert.Equal(resolves, item.TryGetProperty("data", out var data));
+            if (resolves)
+            {
+                Assert.NotEqual(Guid.Empty, data.GetProperty("powershellLspSnapshot").GetGuid());
+                Assert.True(data.GetProperty("start").GetInt32() >= 0);
+            }
+        }
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task NegotiatedCompletionDataMergeShrinksNativePayloadAndPreservesResolvedItems()
+    {
+        const int count = 100, selectedIndex = 37;
+        const string snapshotProperty = "powershellLspSnapshot";
+        var textDocument = new { uri = Uri };
+        var text = string.Concat(Enumerable.Range(0, count).Select(i => $"function Get-Merge{i:D3}($Name{i:D3}) {{}}\n")) +
+            "Get-MerOld -Name unchanged\n";
+
+        await using var legacyServer = new NativeServer();
+        var legacy = await CompleteAsync(legacyServer, null);
+        await legacyServer.ShutdownAsync();
+        await using var server = new NativeServer();
+        var merged = await CompleteAsync(server, true);
+
+        Assert.False(legacy.TryGetProperty("applyKind", out _));
+        Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(new { data = 2 }), merged.GetProperty("applyKind")));
+        var range = merged.GetProperty("itemDefaults").GetProperty("editRange");
+        var legacyDefaults = legacy.GetProperty("itemDefaults");
+        Assert.False(legacyDefaults.TryGetProperty("data", out _));
+        Assert.True(JsonElement.DeepEquals(legacyDefaults.GetProperty("editRange"), range));
+        var sharedData = merged.GetProperty("itemDefaults").GetProperty("data");
+        var sharedIdentity = Assert.Single(sharedData.EnumerateObject());
+        Assert.Equal(snapshotProperty, sharedIdentity.Name);
+        Assert.NotEqual(Guid.Empty, sharedIdentity.Value.GetGuid());
+        var legacyItems = legacy.GetProperty("items").EnumerateArray().ToArray();
+        var mergedItems = merged.GetProperty("items").EnumerateArray().ToArray();
+        Assert.Equal(count, legacyItems.Length);
+        Assert.Equal(count, mergedItems.Length);
+        var legacyIdentity = legacyItems[0].GetProperty("data").GetProperty(snapshotProperty).GetGuid();
+        for (int i = 0; i < count; i++)
+        {
+            var item = mergedItems[i];
+            var start = Assert.Single(item.GetProperty("data").EnumerateObject());
+            Assert.Equal("start", start.Name);
+            var data = new Dictionary<string, object> { [sharedIdentity.Name] = sharedIdentity.Value, [start.Name] = start.Value };
+            var reconstructed = item.EnumerateObject().ToDictionary(property => property.Name, property => (object)property.Value);
+            reconstructed["data"] = data;
+            if (i == selectedIndex)
+            {
+                var request = new Dictionary<string, object>(reconstructed)
+                {
+                    ["textEdit"] = new { range, newText = item.GetProperty("label").GetString() },
+                    ["labelDetails"] = new { detail = "($Name037)", description = "test.ps1" },
+                    ["sortText"] = "037",
+                    ["filterText"] = "Get-Merge",
+                    ["insertText"] = "Get-Merge037",
+                };
+                var resolved = await server.RequestAsync("completionItem/resolve", request);
+                request["documentation"] = "Parameters: -Name037";
+                Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(request), resolved), resolved.GetRawText());
+            }
+
+            data[snapshotProperty] = legacyIdentity;
+            Assert.True(JsonElement.DeepEquals(legacyItems[i], JsonSerializer.SerializeToElement(reconstructed)));
+        }
+
+        int legacyBytes = Encoding.UTF8.GetByteCount(legacy.GetRawText());
+        int mergedBytes = Encoding.UTF8.GetByteCount(merged.GetRawText());
+        output.WriteLine($"{count} resolvable local completions: {legacyBytes} unmerged compact result bytes, " +
+            $"{mergedBytes} merged result bytes ({1.0 - (double)mergedBytes / legacyBytes:P1} smaller).");
+        Assert.True(mergedBytes * 10 <= legacyBytes * 7);
+        await server.ShutdownAsync();
+
+        async Task<JsonElement> CompleteAsync(NativeServer session, bool? applyKind)
+        {
+            await session.InitializeAsync(completionItemDefaults: ["data", "editRange"],
+                completionResolveProperties: ["documentation"], completionApplyKindSupport: applyKind);
+            await session.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri = Uri, version = 1, text, languageId = "powershell" } });
+            return await session.RequestAsync("textDocument/completion",
+                new { textDocument, position = new { line = count, character = 7 } });
+        }
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task CompletionResolvesNegotiatedLocalDocumentationWithoutChangingEdits(bool compact, bool resolves)
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync(completionItemDefaults: compact ? ["editRange", "data"] : null,
+            completionResolveProperties: resolves ? ["documentation", "detail"] : ["detail"],
+            completionApplyKindSupport: compact ? true : null);
+        var textDocument = new { uri = Uri };
+        const string text = "function Get-ResolveWithoutParameters {}\nfunction Get-ResolveSample { param([string] $Name, [int] $Count) }\nGet-ResOld -Count 2";
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text, languageId = "powershell" } });
+
+        var matches = await server.RequestAsync("textDocument/completion",
+            new { textDocument, position = new { line = 2, character = 7 } });
+        var range = Range(2, 0, 2, 10);
+        if (compact)
+        {
+            Assert.False(matches.TryGetProperty("applyKind", out _));
+            Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(new { editRange = range }),
+                matches.GetProperty("itemDefaults")));
+        }
+        var items = (compact ? matches.GetProperty("items") : matches).EnumerateArray().ToArray();
+        Assert.Equal(new[] { "Get-ResolveSample", "Get-ResolveWithoutParameters" }, items.Select(item => item.GetProperty("label").GetString()));
+        foreach (var item in items)
+        {
+            Assert.Equal("Function in this document", item.GetProperty("detail").GetString());
+            Assert.False(item.TryGetProperty("documentation", out _));
+            Assert.False(item.TryGetProperty("textEditText", out _));
+            Assert.Equal(!compact, item.TryGetProperty("textEdit", out var edit));
+            if (!compact)
+                Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(new
+                    { range, newText = item.GetProperty("label").GetString() }), edit));
+        }
+        Assert.Equal(resolves, items[0].TryGetProperty("data", out _));
+        Assert.False(items[1].TryGetProperty("data", out _));
+
+        var request = items[0].EnumerateObject().ToDictionary(property => property.Name, property => (object?)property.Value);
+        request["sortText"] = "01";
+        request["filterText"] = "Get-Resolve";
+        request["insertText"] = "Get-ResolveSample";
+        var resolved = await server.RequestAsync("completionItem/resolve", request);
+        if (resolves)
+            request["documentation"] = "Parameters: -Name -Count";
+        Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(request), resolved), resolved.GetRawText());
+        Assert.True(JsonElement.DeepEquals(items[1], await server.RequestAsync("completionItem/resolve", items[1])));
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task CompletionResolveRejectsInvalidAndStaleItems()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync(completionItemDefaults: ["editRange", "data"],
+            completionResolveProperties: ["documentation"], completionApplyKindSupport: true);
+        var textDocument = new { uri = Uri };
+        const string text = "function Get-Query($Name) {}\nGet-Qu";
+        await Open(1, text);
+
+        var item = await Complete();
+        var data = item.GetProperty("data");
+        await Reject(new { label = "Get-Mismatch", data }, -32602);
+        var malformed = data.EnumerateObject().ToDictionary(property => property.Name, property => (object)property.Value);
+        malformed["start"] = "invalid";
+        await Reject(new { label = "Get-Query", data = malformed }, -32602);
+        var unowned = JsonSerializer.SerializeToElement(new { label = "Get-Query", data = new { owner = "elsewhere" } });
+        Assert.True(JsonElement.DeepEquals(unowned, await server.RequestAsync("completionItem/resolve", unowned)));
+
+        const string updated = "function Get-Query($Other) {}\nGet-Qu";
+        await server.SendAsync("textDocument/didChange", null, new
+        {
+            textDocument = new { uri = Uri, version = 2 },
+            contentChanges = new[] { new { text = updated } },
+        });
+        await Reject(item, -32801);
+        var editedItem = await Complete();
+
+        await server.SendAsync("textDocument/didClose", null, new { textDocument });
+        await Reject(editedItem, -32801);
+        await Open(2, updated);
+        var reopenedItem = await Complete();
+        await Reject(editedItem, -32801);
+        var reopened = await server.RequestAsync("completionItem/resolve", reopenedItem);
+        Assert.Equal("Parameters: -Other", reopened.GetProperty("documentation").GetString());
+        await server.ShutdownAsync();
+
+        Task Open(int version, string script) => server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version, text = script, languageId = "powershell" } });
+
+        async Task<JsonElement> Complete() => Assert.Single((await server.RequestAsync("textDocument/completion",
+            new { textDocument, position = new { line = 1, character = 6 } })).EnumerateArray());
+
+        async Task Reject(object value, int errorCode)
+        {
+            var response = await server.ExchangeAsync("completionItem/resolve", value);
+            Assert.Equal(errorCode, response.GetProperty("error").GetProperty("code").GetInt32());
+        }
+    }
+
+    [Fact]
+    public async Task InlineCompletionOnlyExtendsAnUnambiguousLocalCommandPrefix()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync(inlineCompletion: true);
+        var textDocument = new { uri = Uri };
+        const string script = "function Get-InlineOne {}\nfunction Get-Intro {}\nget-Inl\nGet-In\nWrite-Output Get-Inl\n";
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text = script, languageId = "powershell" } });
+
+        Task<JsonElement> Suggest(int line, int character, object? selected = null) =>
+            server.RequestAsync("textDocument/inlineCompletion", new
+            {
+                textDocument, position = new { line, character },
+                context = new { triggerKind = 1, selectedCompletionInfo = selected },
+            });
+
+        var completion = Assert.Single((await Suggest(2, 7)).EnumerateArray());
+        Assert.Equal("get-InlineOne", completion.GetProperty("insertText").GetString());
+        Assert.Equal(JsonSerializer.Serialize(Range(2, 0, 2, 7)), completion.GetProperty("range").GetRawText());
+        Assert.Empty((await Suggest(2, 6)).EnumerateArray());
+        Assert.Empty((await Suggest(3, 6)).EnumerateArray());
+        Assert.Empty((await Suggest(4, 20)).EnumerateArray());
+        Assert.Empty((await Suggest(2, 7, new { text = "Get-Other", range = Range(2, 0, 2, 7) })).EnumerateArray());
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task IsolatedCompletionIsOptInAndUsesTheCurrentFileDirectory()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        var directory = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"parser-sentinel-{Guid.NewGuid():N}"));
+        var fixture = Path.Combine(directory.FullName, "completion-fixture.txt");
+        try
+        {
+            await File.WriteAllTextAsync(fixture, "");
+            var uri = new System.Uri(Path.Combine(directory.FullName, "script.ps1")).AbsoluteUri;
+            var textDocument = new { uri };
+            const string text = "Get-Item -Li\nGet-Item ./completion-fi";
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri, version = 1, text, languageId = "powershell" } });
+            var parameterRequest = new { textDocument, position = new { line = 0, character = 12 } };
+            Assert.Empty((await server.RequestAsync("textDocument/completion", parameterRequest)).EnumerateArray());
+
+            await server.RequestAsync("powershell/setCompletionSession", new { isolated = true });
+            var parameters = await server.RequestAsync("textDocument/completion", parameterRequest);
+            Assert.Contains(parameters.EnumerateArray(), item =>
+                item.GetProperty("label").GetString() == "LiteralPath" &&
+                item.GetProperty("detail").GetString() == "Isolated PowerShell" &&
+                item.GetProperty("textEdit").GetProperty("newText").GetString() == "-LiteralPath");
+            var paths = await server.RequestAsync("textDocument/completion",
+                new { textDocument, position = new { line = 1, character = 24 } });
+            Assert.Contains(paths.EnumerateArray(), item => item.GetProperty("label").GetString() == "completion-fixture.txt");
+
+            await server.RequestAsync("powershell/setCompletionSession", new { isolated = false });
+            Assert.Empty((await server.RequestAsync("textDocument/completion", parameterRequest)).EnumerateArray());
+            await server.ShutdownAsync();
+        }
+        finally
+        {
+            File.Delete(fixture);
+            directory.Delete();
+        }
+    }
+
+    [Theory]
+    [InlineData(4, true, true)]
+    [InlineData(1, true, false)]
+    [InlineData(100, false, false)]
+    public async Task CompletionUsesLiveItemsOnlyForAValidReplacementRange(int replacementLength, bool useLive, bool sharedRange)
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync(completionItemDefaults: ["editRange"], completionResolveProperties: ["documentation"]);
+        var textDocument = new { uri = Uri };
+        const string text = "function Get-Static {}\nGOld -Name value";
+        int start = text.IndexOf('\n') + 1;
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text, languageId = "powershell" } });
+
+        var pipeName = $"pow-lsp-{Guid.NewGuid():N}";
+        var secret = Guid.NewGuid().ToString("N");
+        using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await server.RequestAsync("powershell/setCompletionSession", new { pipeName, secret });
+        var response = server.RequestAsync("textDocument/completion", new { textDocument, position = new { line = 1, character = 1 } });
+        await pipe.WaitForConnectionAsync(deadline.Token);
+        var request = await CompletionProtocol.ReceiveRequestAsync(pipe, deadline.Token);
+        Assert.Equal(secret, request.Secret);
+        Assert.Equal(text, request.Text);
+        Assert.Equal(start + 1, request.Offset);
+        await CompletionProtocol.SendAsync(pipe, new CompletionReply(CompletionProtocol.Version,
+            start, replacementLength, [new("Get-Live", "GET-LIVE", 3)]), deadline.Token);
+
+        var localRange = Range(1, 0, 1, 4);
+        var result = await response;
+        if (sharedRange)
+        {
+            var expected = JsonSerializer.SerializeToElement(new
+            {
+                isIncomplete = false,
+                itemDefaults = new { editRange = localRange },
+                items = new object[]
+                {
+                    new { label = "GET-LIVE", kind = 3, detail = "PowerShell session", textEditText = "Get-Live" },
+                    new { label = "Get-Static", kind = 3, detail = "Function in this document" },
+                },
+            });
+            Assert.True(JsonElement.DeepEquals(expected, result), result.GetRawText());
+        }
+        else
+        {
+            var local = new { label = "Get-Static", kind = 3, detail = "Function in this document",
+                textEdit = new { range = localRange, newText = "Get-Static" } };
+            var live = new { label = "GET-LIVE", kind = 3, detail = "PowerShell session",
+                textEdit = new { range = Range(1, 0, 1, replacementLength), newText = "Get-Live" } };
+            var expected = JsonSerializer.SerializeToElement(useLive ? new[] { live, local } : [local]);
+            Assert.True(JsonElement.DeepEquals(expected, result), result.GetRawText());
+        }
+        if (useLive)
+        {
+            var live = sharedRange ? result.GetProperty("items")[0] : result[0];
+            Assert.True(JsonElement.DeepEquals(live, await server.RequestAsync("completionItem/resolve", live)));
+        }
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task EditingTheDocumentCancelsPendingLiveCompletion()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        var textDocument = new { uri = Uri };
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text = "Get-Ch", languageId = "powershell" } });
+
+        var pipeName = $"pow-lsp-{Guid.NewGuid():N}";
+        var secret = Guid.NewGuid().ToString("N");
+        using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await server.RequestAsync("powershell/setCompletionSession", new { pipeName, secret });
+        var response = server.ExchangeAsync("textDocument/completion", new { textDocument, position = new { line = 0, character = 6 } });
+        await pipe.WaitForConnectionAsync(deadline.Token);
+        await CompletionProtocol.ReceiveRequestAsync(pipe, deadline.Token);
+        await server.SendAsync("textDocument/didChange", null, new
+        {
+            textDocument = new { uri = Uri, version = 2 },
+            contentChanges = new[] { new { text = "Get-ChildItem" } },
+        });
+        Assert.Equal(-32801, (await response).GetProperty("error").GetProperty("code").GetInt32());
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task AnalysisFollowsVersionedEditsAndDoesNotExecuteTheBuffer()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        var directory = Directory.CreateTempSubdirectory("powershell-lsp-");
+        var modulePath = Path.Combine(directory.FullName, "Sentinel.psm1");
+        var marker = Path.Combine(directory.FullName, "executed.txt");
+        try
+        {
+            static string Quote(string text) => "'" + text.Replace("'", "''", StringComparison.Ordinal) + "'";
+            await File.WriteAllTextAsync(modulePath, $"[IO.File]::WriteAllText({Quote(marker)}, 'executed')");
+            var script = $"using module {Quote(modulePath)}\r\n'😀'\r\nfunction Old {{\r\n";
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri = Uri, version = 1, text = script, languageId = "powershell" } });
+            JsonElement invalid = await server.RequestAsync("textDocument/diagnostic", new { textDocument = new { uri = Uri } });
+            var deferred = Assert.Single(invalid.GetProperty("items").EnumerateArray());
+            Assert.Equal("PowerShellLspStaticParseDeferred", deferred.GetProperty("code").GetString());
+            Assert.Equal(3, deferred.GetProperty("severity").GetInt32());
+            Assert.Equal("full", invalid.GetProperty("kind").GetString());
+            string? previousResultId = invalid.GetProperty("resultId").GetString();
+            Assert.False(string.IsNullOrEmpty(previousResultId));
+            var diagnosticRequest = new { textDocument = new { uri = Uri }, previousResultId };
+            JsonElement unchanged = await server.RequestAsync("textDocument/diagnostic", diagnosticRequest);
+            Assert.Equal("unchanged", unchanged.GetProperty("kind").GetString());
+            Assert.Equal(previousResultId, unchanged.GetProperty("resultId").GetString());
+            Assert.False(unchanged.TryGetProperty("items", out _));
+            Assert.False(File.Exists(marker));
+
+            var edit = new
+            {
+                textDocument = new { uri = Uri, version = 2 },
+                contentChanges = new object[]
+                {
+                    new { range = Range(1, 1, 1, 3), text = "a\nb" },
+                    new { range = Range(3, 9, 3, 12), text = "New" },
+                    new { range = Range(4, 0, 4, 0), text = "}\r\n" },
+                    new { range = Range(0, 0, 1, 0), text = "# analysis can resume\r\n" },
+                },
+            };
+            await server.SendAsync("textDocument/didChange", null, edit);
+            JsonElement valid = await server.RequestAsync("textDocument/diagnostic", diagnosticRequest);
+            Assert.Equal("full", valid.GetProperty("kind").GetString());
+            Assert.NotEqual(previousResultId, valid.GetProperty("resultId").GetString());
+            Assert.Empty(valid.GetProperty("items").EnumerateArray());
+            JsonElement symbols = await server.RequestAsync("textDocument/documentSymbol", new { textDocument = new { uri = Uri } });
+            Assert.Equal("New", Assert.Single(symbols.EnumerateArray()).GetProperty("name").GetString());
+            JsonElement folds = await server.RequestAsync("textDocument/foldingRange", new { textDocument = new { uri = Uri } });
+            Assert.Equal(3, Assert.Single(folds.EnumerateArray()).GetProperty("startLine").GetInt32());
+            Assert.False(File.Exists(marker));
+
+            await server.SendAsync("textDocument/didClose", null, new { textDocument = new { uri = Uri } });
+            JsonElement closed = await server.ExchangeAsync("textDocument/diagnostic", new { textDocument = new { uri = Uri } });
+            Assert.Equal(-32602, closed.GetProperty("error").GetProperty("code").GetInt32());
+            await server.ShutdownAsync();
+        }
+        finally
+        {
+            File.Delete(modulePath);
+            File.Delete(marker);
+            directory.Delete();
+        }
+    }
+
+    private static object Range(int startLine, int startCharacter, int endLine, int endCharacter) =>
+        new { start = new { line = startLine, character = startCharacter }, end = new { line = endLine, character = endCharacter } };
+
+    [GeneratedRegex(@"(?im)^Content-Length: (\d+)\r$")]
+    private static partial Regex ContentLength();
+
+    private sealed class NativeServer : IAsyncDisposable
+    {
+        private readonly Process process;
+        private readonly Task<string> stderr;
+        private readonly CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
+        private int sequence;
+
+        internal NativeServer(string? pwshPath = null, bool dap = false)
+        {
+            var path = Environment.GetEnvironmentVariable("POWERSHELL_LSP_TEST_SERVER");
+            Assert.False(string.IsNullOrEmpty(path), "Set POWERSHELL_LSP_TEST_SERVER to the published native executable.");
+            var startInfo = new ProcessStartInfo(path)
+            {
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            if (pwshPath is not null)
+                startInfo.Environment["POWERSHELL_LSP_PWSH"] = pwshPath;
+            if (dap)
+                startInfo.ArgumentList.Add("dap");
+            process = Process.Start(startInfo)!;
+            stderr = process.StandardError.ReadToEndAsync();
+        }
+
+        internal async Task InitializeAsync(bool pullDiagnostics = true, string? rootUri = null,
+            string[]? workspaceUris = null, object? foldingRange = null, bool? lensNavigation = null, bool inlineCompletion = false,
+            string[]? completionItemDefaults = null, string[]? completionResolveProperties = null, bool? completionApplyKindSupport = null)
+        {
+            object? completionList = completionApplyKindSupport is { } support
+                ? new { itemDefaults = completionItemDefaults, applyKindSupport = support }
+                : completionItemDefaults is null ? null : new { itemDefaults = completionItemDefaults };
+            var completion = completionList is null && completionResolveProperties is null ? null : new
+            {
+                completionList,
+                completionItem = completionResolveProperties is null ? null : new { resolveSupport = new { properties = completionResolveProperties } },
+            };
+            object textDocument = pullDiagnostics ? new
+            {
+                diagnostic = new { }, codeAction = new { codeActionLiteralSupport = new { } }, rename = new { prepareSupport = true },
+                rangeFormatting = new { rangesSupport = true }, foldingRange, codeLens = lensNavigation.HasValue ? new { } : null,
+                inlineCompletion = inlineCompletion ? new { } : null,
+                completion,
+            } :
+                new { publishDiagnostics = new { versionSupport = true } };
+            var initialized = await RequestAsync("initialize", new
+            {
+                capabilities = new
+                {
+                    textDocument, workspace = new { workspaceFolders = true, workspaceEdit = new { documentChanges = true } },
+                    window = lensNavigation.HasValue ? new { showDocument = new { support = lensNavigation.Value } } : null,
+                },
+                rootUri,
+                workspaceFolders = workspaceUris?.Select(uri => new { uri, name = "test" }),
+            });
+            var capabilities = initialized.GetProperty("capabilities");
+            Assert.Equal(2, capabilities.GetProperty("textDocumentSync").GetInt32());
+            Assert.Equal(pullDiagnostics, capabilities.TryGetProperty("diagnosticProvider", out _));
+            Assert.Equal(pullDiagnostics, capabilities.TryGetProperty("codeActionProvider", out _));
+            Assert.Equal(pullDiagnostics, capabilities.TryGetProperty("renameProvider", out _));
+            Assert.True(capabilities.GetProperty("documentFormattingProvider").GetBoolean());
+            Assert.Equal(pullDiagnostics, capabilities.GetProperty("documentRangeFormattingProvider").GetProperty("rangesSupport").GetBoolean());
+            Assert.True(capabilities.GetProperty("workspaceSymbolProvider").GetBoolean());
+            Assert.True(capabilities.GetProperty("workspace").GetProperty("workspaceFolders").GetProperty("changeNotifications").GetBoolean());
+            Assert.Equal(lensNavigation == true, capabilities.TryGetProperty("codeLensProvider", out _));
+            Assert.Equal(lensNavigation == true, capabilities.TryGetProperty("executeCommandProvider", out _));
+            Assert.Equal(inlineCompletion, capabilities.TryGetProperty("inlineCompletionProvider", out _));
+            Assert.Equal(completionResolveProperties?.Contains("documentation") == true,
+                capabilities.GetProperty("completionProvider").GetProperty("resolveProvider").GetBoolean());
+            await SendAsync("initialized", null, new { });
+        }
+
+        internal async Task<JsonElement> ReadPublishedDiagnosticsAsync()
+        {
+            var message = await ReadAsync();
+            Assert.Equal("textDocument/publishDiagnostics", message.GetProperty("method").GetString());
+            return message.GetProperty("params");
+        }
+
+        internal async Task ShutdownAsync()
+        {
+            Assert.Equal(JsonValueKind.Null, (await RequestAsync("shutdown")).ValueKind);
+            await SendAsync("exit", null, null);
+            await process.WaitForExitAsync(timeout.Token);
+            Assert.True(process.ExitCode == 0, await stderr);
+        }
+
+        internal async Task<JsonElement> RequestAsync(string method, object? parameters = null)
+        {
+            var response = await ExchangeAsync(method, parameters);
+            Assert.True(response.TryGetProperty("result", out JsonElement result), response.GetRawText());
+            return result;
+        }
+
+        internal async Task<JsonElement> ExchangeAsync(string method, object? parameters)
+        {
+            int id = ++sequence;
+            await SendAsync(method, id, parameters);
+            JsonElement response = await ReadAsync();
+            Assert.Equal(id, response.GetProperty("id").GetInt32());
+            return response;
+        }
+
+        internal Task SendAsync(string method, int? id, object? parameters)
+        {
+            var message = new Dictionary<string, object> { ["jsonrpc"] = "2.0", ["method"] = method };
+            if (id is not null)
+                message["id"] = id.Value;
+            if (parameters is not null)
+                message["params"] = parameters;
+            return SendFrameAsync(message);
+        }
+
+        internal async Task<JsonElement> DebugRequestAsync(string command, object arguments)
+        {
+            int seq = ++sequence;
+            await SendFrameAsync(new { type = "request", seq, command, arguments });
+            var response = await ReadAsync();
+            Assert.Equal(seq, response.GetProperty("request_seq").GetInt32());
+            return response;
+        }
+
+        internal async Task<JsonElement> WaitForDebugEventAsync(string eventName, List<string>? output = null)
+        {
+            while (true)
+            {
+                var message = await ReadAsync();
+                Assert.Equal("event", message.GetProperty("type").GetString());
+                var actual = message.GetProperty("event").GetString();
+                if (actual == eventName)
+                    return message;
+                Assert.Equal("output", actual);
+                if (output is not null)
+                    output.Add(message.GetProperty("body").GetProperty("output").GetString()!);
+            }
+        }
+
+        private async Task SendFrameAsync<T>(T message)
+        {
+            var body = JsonSerializer.SerializeToUtf8Bytes(message);
+            var stream = process.StandardInput.BaseStream;
+            await stream.WriteAsync(Encoding.ASCII.GetBytes($"Content-Length: {body.Length}\r\n\r\n"), timeout.Token);
+            await stream.WriteAsync(body, timeout.Token);
+            await stream.FlushAsync(timeout.Token);
+        }
+
+        internal async Task<JsonElement> ReadAsync()
+        {
+            var stream = process.StandardOutput.BaseStream;
+            var header = new StringBuilder();
+            byte[] one = new byte[1];
+            try
+            {
+                do
+                {
+                    Assert.True(header.Length < 8192, "Overlong LSP header.");
+                    await stream.ReadExactlyAsync(one, timeout.Token);
+                    header.Append((char)one[0]);
+                }
+                while (!header.ToString().EndsWith("\r\n\r\n", StringComparison.Ordinal));
+
+                int length = int.Parse(ContentLength().Match(header.ToString()).Groups[1].Value);
+                byte[] body = new byte[length];
+                await stream.ReadExactlyAsync(body, timeout.Token);
+                using var message = JsonDocument.Parse(body);
+                return message.RootElement.Clone();
+            }
+            catch (EndOfStreamException ex)
+            {
+                throw new IOException("Native server closed stdout: " + await stderr.WaitAsync(timeout.Token), ex);
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (!process.HasExited)
+                process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync();
+            await stderr;
+            process.Dispose();
+            timeout.Dispose();
+        }
+    }
+}

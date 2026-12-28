@@ -1,0 +1,62 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Text.Json;
+using StreamJsonRpc;
+
+if (args is ["dap"])
+    return await DebugAdapter.RunAsync();
+
+if (args is not ([] or ["lsp"]))
+{
+    Console.Error.WriteLine("Usage: powershell-lsp [lsp|dap]");
+    return 2;
+}
+
+return await RunLspAsync();
+
+[UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "The formatter uses only source-generated protocol types.")]
+[UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The formatter uses only source-generated protocol types.")]
+static async Task<int> RunLspAsync()
+{
+    var formatter = new SystemTextJsonFormatter
+    {
+        JsonSerializerOptions =
+        {
+            TypeInfoResolver = LspJson.Default,
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        },
+    };
+    await using var worker = new PowerShellWorker("Start-StaticWorker.ps1", TimeSpan.FromSeconds(15));
+    await using var isolatedCompletion = new IsolatedCompletionClient();
+    using var rpc = new JsonRpc(new HeaderDelimitedMessageHandler(
+        Console.OpenStandardOutput(), Console.OpenStandardInput(), formatter));
+    Task<ShowDocumentResult> ShowDocumentAsync(
+        string uri, LspRange? selection, CancellationToken cancellationToken, string? editorSession = null)
+    {
+        var parameters = new Dictionary<string, object?> { ["uri"] = uri, ["takeFocus"] = true };
+        if (selection is not null)
+            parameters["selection"] = selection;
+        if (editorSession is not null)
+            parameters["powershellEditorSession"] = editorSession;
+        return rpc.InvokeWithParameterObjectAsync<ShowDocumentResult>("window/showDocument", parameters, null, cancellationToken);
+    }
+
+    using var terminalEditor = new TerminalEditorServer((uri, session, token) => ShowDocumentAsync(uri, null, token, session));
+    var server = new LanguageServer(worker, isolatedCompletion, diagnostics =>
+    {
+        var parameters = new Dictionary<string, object?>
+        {
+            ["uri"] = diagnostics.Uri,
+            ["diagnostics"] = diagnostics.Diagnostics,
+        };
+        if (diagnostics.Version is { } version)
+            parameters["version"] = version;
+        return rpc.NotifyWithParameterObjectAsync("textDocument/publishDiagnostics", parameters, null);
+    }, (token, value) => rpc.NotifyWithParameterObjectAsync("$/progress",
+        new Dictionary<string, object?> { ["token"] = token, ["value"] = value }, null),
+        (location, token) => ShowDocumentAsync(location.Uri, location.Range, token), terminalEditor);
+    rpc.AddLocalRpcTarget(RpcTargetMetadata.FromShape<LanguageServer>(), server, null);
+    rpc.StartListening();
+    var completed = await Task.WhenAny(server.Exited, rpc.Completion);
+    await completed;
+    return server.Exited.IsCompletedSuccessfully ? server.Exited.Result : 1;
+}

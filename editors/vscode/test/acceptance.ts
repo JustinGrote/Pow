@@ -1,0 +1,1264 @@
+import { strict as assert } from "node:assert";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CodeActionKind, commands, debug, DiagnosticSeverity, DocumentHighlightKind, extensions, FoldingRangeKind, FunctionBreakpoint, languages, Location, Position, Range, Selection, SourceBreakpoint, SymbolKind, Uri, window, workspace, WorkspaceEdit } from "vscode";
+import type { CallHierarchyIncomingCall, CallHierarchyItem, CallHierarchyOutgoingCall, CodeAction, CodeLens, CompletionList, DebugSession, DocumentHighlight, DocumentLink, DocumentSymbol, FoldingRange, InlineValue, InlayHint, SignatureHelp, SymbolInformation, Terminal, TextEdit, TypeHierarchyItem } from "vscode";
+import { matchesOpenDocumentVersions } from "../src/fileRename.js";
+import { diagnosticsWhen } from "./diagnostics.js";
+import { eventually } from "./eventually.js";
+
+suite("PowerShell in VS Code", () => {
+  test("opens lazily, fixes a syntax error, and updates symbols, folding, navigation, and completion", async () => {
+    assert.ok(
+      !process.env.GITHUB_TOKEN && !process.env.GH_TOKEN &&
+        !process.env.GITHUB_ENTERPRISE_TOKEN && !process.env.GH_ENTERPRISE_TOKEN,
+      "The test host must not inherit GitHub credentials",
+    );
+    const extension = extensions.getExtension("powershell-lsp.native-powershell-lsp");
+    assert.ok(extension);
+    if (process.env.POWERSHELL_LSP_TEST_VSIX) {
+      assert.equal(process.env.POWERSHELL_LSP_SERVER, undefined);
+      assert.ok(extension.extensionPath.includes(".vscode-test"), `Expected installed extension: ${extension.extensionPath}`);
+    }
+    assert.equal(extension.isActive, false);
+
+    const opening = performance.now();
+    const document = await workspace.openTextDocument({ language: "powershell", content: "function Before {\n" });
+    const initialDiagnostics = diagnosticsWhen(document.uri, count => count > 0);
+    const editor = await window.showTextDocument(document);
+    await initialDiagnostics;
+    const firstDiagnosticMs = performance.now() - opening;
+    assert.equal(extension.isActive, true);
+    if (process.env.POWERSHELL_LSP_TEST_TIMINGS === "1") {
+      console.log(`[powershell-lsp-benchmark] open-to-diagnostic-ms=${firstDiagnosticMs.toFixed(2)}`);
+    }
+
+    const [diagnostic] = languages.getDiagnostics(document.uri);
+    const actions = await commands.executeCommand<CodeAction[]>("vscode.executeCodeActionProvider",
+      document.uri, diagnostic.range, CodeActionKind.QuickFix.value);
+    const fix = actions.find(action => action.title === "Insert closing brace at end of file");
+    assert.ok(fix?.edit);
+    const cleared = diagnosticsWhen(document.uri, count => count === 0);
+    assert.ok(await workspace.applyEdit(fix.edit));
+    await cleared;
+    assert.ok(await editor.edit(edit => {
+      edit.replace(new Range(0, 9, 0, 15), "After");
+      edit.insert(new Position(2, 0), "after\nAfOld\n");
+    }));
+    const symbols = await commands.executeCommand<(DocumentSymbol | SymbolInformation)[]>(
+      "vscode.executeDocumentSymbolProvider", document.uri,
+    );
+    const folds = await commands.executeCommand<FoldingRange[]>("vscode.executeFoldingRangeProvider", document.uri);
+    assert.deepEqual(symbols.map(symbol => symbol.name), ["After"]);
+    assert.ok(folds.some(fold => fold.start === 0 && fold.end === 1));
+    const definitions = await commands.executeCommand<Location[]>(
+      "vscode.executeDefinitionProvider", document.uri, new Position(2, 1),
+    );
+    assert.equal(definitions.length, 1);
+    assert.equal(definitions[0].uri.toString(), document.uri.toString());
+    assert.ok(definitions[0].range.isEqual(new Range(0, 9, 0, 14)));
+    const completion = await commands.executeCommand<CompletionList>(
+      "vscode.executeCompletionItemProvider", document.uri, new Position(3, 2),
+    );
+    const localFunction = completion.items.find(item => item.detail === "Function in this document");
+    assert.equal(localFunction?.label, "After");
+    assert.ok(localFunction.range instanceof Range && localFunction.range.isEqual(new Range(3, 0, 3, 5)));
+    await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+  });
+
+  test("resolves local completion documentation and replaces only the command head", async () => {
+    const head = "Get-LspAcceptanceAlOld";
+    const args = " -Name 'unchanged'";
+    const document = await workspace.openTextDocument({
+      language: "powershell",
+      content: `function Get-LspAcceptanceAlpha { param($Name, $Count) }\nfunction Get-LspAcceptanceAlpine { param($Path) }\n${head}${args}\n`,
+    });
+    const editor = await window.showTextDocument(document);
+    try {
+      const position = new Position(2, "Get-LspAcceptanceAl".length);
+      editor.selection = new Selection(position, position);
+      await eventually(async () => {
+        const completion = await commands.executeCommand<CompletionList | undefined>(
+          "vscode.executeCompletionItemProvider", document.uri, position,
+        );
+        const items = completion?.items.filter(item => item.detail === "Function in this document");
+        return items?.length === 2 &&
+          items.every(item => item.documentation === undefined &&
+            item.range instanceof Range && item.range.isEqual(new Range(2, 0, 2, head.length)));
+      }, "VS Code did not get both local suggestions with the command-head range");
+
+      const resolved = await commands.executeCommand<CompletionList>(
+        "vscode.executeCompletionItemProvider", document.uri, position, undefined, 2,
+      );
+      const alpha = resolved.items.find(item => item.label === "Get-LspAcceptanceAlpha");
+      assert.equal(alpha?.documentation, "Parameters: -Name -Count");
+      assert.ok(alpha.range instanceof Range && alpha.range.isEqual(new Range(2, 0, 2, head.length)));
+      const alpine = resolved.items.find(item => item.label === "Get-LspAcceptanceAlpine");
+      assert.equal(alpine?.documentation, "Parameters: -Path");
+      assert.ok(alpine.range instanceof Range && alpine.range.isEqual(new Range(2, 0, 2, head.length)));
+
+      const version = document.version;
+      await commands.executeCommand("editor.action.triggerSuggest");
+      await eventually(async () => {
+        await commands.executeCommand("acceptSelectedSuggestion");
+        return document.version !== version;
+      }, "VS Code did not accept a local suggestion");
+      assert.match(document.lineAt(2).text, /^Get-LspAcceptance(?:Alpha|Alpine) -Name 'unchanged'$/);
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
+  test("explains deferred parsing and suppresses live completion until the buffer is safe to parse", async () => {
+    const document = await workspace.openTextDocument({
+      language: "powershell", content: "# using module example\nfunction Get-Sample {}\nWrite-Outp\n",
+    });
+    const reported = diagnosticsWhen(document.uri, count => count === 1);
+    const editor = await window.showTextDocument(document);
+    try {
+      await reported;
+      const [diagnostic] = languages.getDiagnostics(document.uri);
+      assert.equal(diagnostic.source, "PowerShell LSP");
+      assert.equal(diagnostic.severity, DiagnosticSeverity.Information);
+      assert.match(diagnostic.message, /Static analysis was skipped/);
+      assert.deepEqual(await commands.executeCommand<DocumentSymbol[]>(
+        "vscode.executeDocumentSymbolProvider", document.uri,
+      ) ?? [], []);
+      const completion = (line: number) => commands.executeCommand<CompletionList | undefined>(
+        "vscode.executeCompletionItemProvider", document.uri, new Position(line, 10),
+      );
+      assert.ok(!(await completion(2))?.items.some(item => item.detail === "Isolated PowerShell"));
+
+      const cleared = diagnosticsWhen(document.uri, count => count === 0);
+      assert.ok(await editor.edit(edit => edit.delete(new Range(0, 0, 1, 0))));
+      await cleared;
+      const symbols = await commands.executeCommand<DocumentSymbol[]>("vscode.executeDocumentSymbolProvider", document.uri);
+      assert.deepEqual(symbols.map(symbol => symbol.name), ["Get-Sample"]);
+      assert.ok((await completion(1))?.items.some(item => item.label === "Write-Output" && item.detail === "Isolated PowerShell"));
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
+  test("outlines PowerShell class and enum members from the unsaved buffer", async () => {
+    const document = await workspace.openTextDocument({
+      language: "powershell",
+      content: [
+        "function Outer {",
+        "    function Inner {}",
+        "}",
+        "class Counter {",
+        "    [int] $Value",
+        "    Counter([int] $initial) { $this.Value = $initial }",
+        "    [int] Read() { return $this.Value }",
+        "}",
+        "enum CounterState {",
+        "    Ready = 1",
+        "}",
+      ].join("\n"),
+    });
+    const editor = await window.showTextDocument(document);
+    const outline = () => commands.executeCommand<DocumentSymbol[] | undefined>("vscode.executeDocumentSymbolProvider", document.uri);
+    const describe = ({ name, kind }: DocumentSymbol) => [name, kind];
+    try {
+      let symbols: DocumentSymbol[] | undefined;
+      await eventually(async () => {
+        symbols = await outline();
+        return !!symbols?.length;
+      }, "VS Code did not receive a PowerShell Outline");
+      assert.ok(symbols);
+      assert.deepEqual(symbols.map(describe), [
+        ["Outer", SymbolKind.Function], ["Counter", SymbolKind.Class], ["CounterState", SymbolKind.Enum],
+      ]);
+      const [outer, counter, state] = symbols;
+      assert.deepEqual(outer.children?.map(describe) ?? [], [["Inner", SymbolKind.Function]]);
+      assert.deepEqual(counter.children?.map(describe) ?? [], [
+        ["Value", SymbolKind.Property], ["Counter", SymbolKind.Constructor], ["Read", SymbolKind.Method],
+      ]);
+      assert.deepEqual(state.children?.map(describe) ?? [], [["Ready", SymbolKind.EnumMember]]);
+      for (const member of [...counter.children, ...state.children]) {
+        assert.equal(document.getText(member.selectionRange).replace(/^\$/, ""), member.name);
+      }
+
+      assert.ok(await editor.edit(edit => edit.replace(counter.children[2].selectionRange, "GetValue")));
+      await eventually(async () => (await outline())?.find(symbol => symbol.name === "Counter")?.children?.[2]?.name === "GetValue",
+        "The Outline did not update after editing the method name");
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
+  test("folds PowerShell help comments and nested regions in the unsaved buffer", async () => {
+    const document = await workspace.openTextDocument({
+      language: "powershell",
+      content: "#region Outer\n#region Inner\n<#\n.SYNOPSIS\nA help comment.\n#>\nWrite-Output 1\n#endregion\n",
+    });
+    const editor = await window.showTextDocument(document);
+    try {
+      const ranges = () => commands.executeCommand<FoldingRange[]>("vscode.executeFoldingRangeProvider", document.uri);
+      assert.deepEqual((await ranges()).map(({ start, end, kind }) => [start, end, kind]),
+        [[1, 7, FoldingRangeKind.Region], [2, 5, FoldingRangeKind.Comment]]);
+      assert.ok(await editor.edit(edit => edit.insert(new Position(8, 0), "#endregion\n")));
+      assert.deepEqual((await ranges()).map(({ start, end, kind }) => [start, end, kind]),
+        [[0, 8, FoldingRangeKind.Region], [1, 7, FoldingRangeKind.Region], [2, 5, FoldingRangeKind.Comment]]);
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
+  test("accepts an inline suggestion for a unique local function", async () => {
+    const document = await workspace.openTextDocument({
+      language: "powershell", content: "function Get-InlineTarget {}\nget-Inl\n",
+    });
+    await window.showTextDocument(document, { selection: new Range(1, 7, 1, 7) });
+    try {
+      await eventually(async () => {
+        await commands.executeCommand("editor.action.inlineSuggest.trigger");
+        await commands.executeCommand("editor.action.inlineSuggest.commit");
+        return document.lineAt(1).text === "get-InlineTarget";
+      }, "VS Code did not insert the PowerShell inline suggestion");
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
+  for (const [kind, text, delimiter] of [
+    ["parenthesis", "$answer = (6 * 7 # keep this comment", ")"],
+    ["bracket", "$value = $items[0 # keep this comment", "]"],
+  ] as const) {
+    test(`fixes a missing closing ${kind} without changing the original line`, async () => {
+      const document = await workspace.openTextDocument({ language: "powershell", content: text });
+      const initial = diagnosticsWhen(document.uri, count => count === 1);
+      await window.showTextDocument(document);
+      try {
+        await initial;
+        const [diagnostic] = languages.getDiagnostics(document.uri);
+        const actions = await commands.executeCommand<CodeAction[]>("vscode.executeCodeActionProvider",
+          document.uri, diagnostic.range, CodeActionKind.QuickFix.value);
+        const fix = actions.find(action => action.title === `Insert closing ${kind} at end of file`);
+        assert.ok(fix?.edit, `Missing closing ${kind} quick fix`);
+        const cleared = diagnosticsWhen(document.uri, count => count === 0);
+        assert.ok(await workspace.applyEdit(fix.edit));
+        await cleared;
+        assert.equal(document.getText(), `${text}\n${delimiter}`);
+      } finally {
+        await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+      }
+    });
+  }
+
+  test("adds editable comment-based help to the selected function", async () => {
+    const source = "function Get-HelpTarget {}\n";
+    const document = await workspace.openTextDocument({ language: "powershell", content: source });
+    const name = new Range(0, 9, 0, 23);
+    const editor = await window.showTextDocument(document, { selection: name });
+    const findHelp = async (range: Range) => (await commands.executeCommand<CodeAction[]>("vscode.executeCodeActionProvider",
+      document.uri, range, CodeActionKind.Refactor.value)).find(action => action.title === "Add comment-based help");
+    try {
+      let action: CodeAction | undefined;
+      await eventually(async () => {
+        action = await findHelp(name);
+        return action?.edit !== undefined;
+      }, "The editor did not register the comment-based help code action");
+      assert.ok(action?.edit);
+      assert.ok(await workspace.applyEdit(action.edit));
+      assert.equal(document.getText(editor.selection), "Briefly describe what this function does.");
+      await commands.executeCommand("type", { text: "Summarizes the target." });
+      await commands.executeCommand("jumpToNextSnippetPlaceholder");
+      assert.equal(document.getText(editor.selection), "Describe how to use this function.");
+      await commands.executeCommand("type", { text: "Run it without arguments." });
+      await commands.executeCommand("jumpToNextSnippetPlaceholder");
+      assert.equal(document.getText(), "<#\n.SYNOPSIS\nSummarizes the target.\n\n" +
+        ".DESCRIPTION\nRun it without arguments.\n#>\n" + source);
+      assert.equal(await findHelp(new Range(7, 9, 7, 23)), undefined);
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
+  test("opens the first local PowerShell call from a code lens", async () => {
+    const document = await workspace.openTextDocument({
+      language: "powershell",
+      content: "function Get-LensValue {}\nfunction Invoke-Wrapper { GET-LENSVALUE }\nget-lensvalue\n",
+    });
+    const editor = await window.showTextDocument(document);
+    try {
+      let lens: CodeLens | undefined;
+      await eventually(async () => {
+        const lenses = await commands.executeCommand<CodeLens[]>("vscode.executeCodeLensProvider", document.uri);
+        lens = lenses.find(item => item.command?.command === "powershellLsp.showFirstCall");
+        return lens !== undefined;
+      }, "The editor did not register the PowerShell code lens");
+      assert.equal(lens?.range.start.line, 0);
+      const command = lens?.command;
+      assert.equal(command?.title, "Go to first of 2 local calls");
+      await commands.executeCommand(command.command, ...(command.arguments ?? []));
+      const start = new Position(1, document.lineAt(1).text.indexOf("GET-LENSVALUE"));
+      assert.ok(editor.selection.isEqual(new Range(start, start.translate(0, "GET-LENSVALUE".length))));
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
+  test("opens a linked PowerShell dependency from a saved script", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "powershell-lsp-links-"));
+    const script = Uri.file(join(directory, "consumer.ps1"));
+    const dependency = Uri.file(join(directory, "other script.ps1"));
+    try {
+      await writeFile(script.fsPath, '. "$PSScriptRoot/other script.ps1"\n');
+      await writeFile(dependency.fsPath, "'not executed'\n");
+      const document = await workspace.openTextDocument(script);
+      await window.showTextDocument(document);
+      const links = await commands.executeCommand<DocumentLink[]>("vscode.executeLinkProvider", script);
+      const link = links.find(candidate => candidate.target?.scheme === "file");
+      assert.ok(link);
+      assert.equal(link.target?.toString(), dependency.toString());
+      assert.equal(document.getText(link.range), '"$PSScriptRoot/other script.ps1"');
+      await commands.executeCommand("vscode.open", link.target);
+      assert.equal(window.activeTextEditor?.document.uri.toString(), dependency.toString());
+    } finally {
+      await commands.executeCommand("workbench.action.closeAllEditors");
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("opens a function from an explicit dot-source and finds the calling script", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "powershell-lsp-import-"));
+    const caller = Uri.file(join(directory, "caller.ps1"));
+    const dependency = Uri.file(join(directory, "library.ps1"));
+    try {
+      await writeFile(caller.fsPath, '. "$PSScriptRoot/library.ps1"\nGet-ImportedValue\n');
+      await writeFile(dependency.fsPath, "function Get-ImportedValue { 'from library' }\n");
+      await window.showTextDocument(await workspace.openTextDocument(caller));
+      const definitions = await commands.executeCommand<Location[]>(
+        "vscode.executeDefinitionProvider", caller, new Position(1, 5),
+      );
+      assert.equal(definitions.length, 1);
+      assert.equal(definitions[0].uri.toString(), dependency.toString());
+      assert.ok(definitions[0].range.isEqual(new Range(0, 9, 0, 26)));
+      await commands.executeCommand("vscode.open", definitions[0].uri, { selection: definitions[0].range });
+      assert.equal(window.activeTextEditor?.document.uri.toString(), dependency.toString());
+      const references = await commands.executeCommand<Location[]>(
+        "vscode.executeReferenceProvider", dependency, new Position(0, 13),
+      );
+      assert.ok(references.some(reference =>
+        reference.uri.toString() === caller.toString() && reference.range.isEqual(new Range(1, 0, 1, 17))));
+    } finally {
+      await commands.executeCommand("workbench.action.closeAllEditors");
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("shows signature help for named and simple positional arguments", async () => {
+    const text = "function Get-Example($Name, $Mode) {}\nGet-Example -Mode\nGet-Example 'first' 42\nGet-Example $value 42";
+    const document = await workspace.openTextDocument({ language: "powershell", content: text });
+    await window.showTextDocument(document);
+    try {
+      const signatureAt = (line: number, character: number) => commands.executeCommand<SignatureHelp | undefined>(
+        "vscode.executeSignatureHelpProvider", document.uri, new Position(line, character),
+      );
+      for (const [line, character, active] of [[1, 17, 1], [2, 15, 0], [2, 21, 1]]) {
+        const help = await signatureAt(line, character);
+        assert.equal(help?.signatures[0].label, "Get-Example -Name -Mode", `No signature on line ${line + 1}`);
+        assert.equal(help.activeParameter, active);
+      }
+      assert.ok(!(await signatureAt(3, 19)));
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
+  test("opens type definitions and direct implementations and shows a PowerShell class hierarchy", async () => {
+    const document = await workspace.openTextDocument({
+      language: "powershell", content: "class Parent {}\nclass Child : Parent {}\nclass Leaf : Child {}\n[Child]::new()\n",
+    });
+    const editor = await window.showTextDocument(document);
+    try {
+      const position = new Position(3, 2);
+      const definitions = await commands.executeCommand<Location[]>(
+        "vscode.executeTypeDefinitionProvider", document.uri, position,
+      );
+      assert.equal(definitions.length, 1);
+      assert.equal(definitions[0].uri.toString(), document.uri.toString());
+      assert.ok(definitions[0].range.isEqual(new Range(1, 6, 1, 11)));
+
+      const items = await commands.executeCommand<TypeHierarchyItem[]>("vscode.prepareTypeHierarchy", document.uri, position);
+      assert.deepEqual(items.map(item => item.name), ["Child"]);
+      const parents = await commands.executeCommand<TypeHierarchyItem[]>("vscode.provideSupertypes", items[0]);
+      assert.deepEqual(parents.map(item => item.name), ["Parent"]);
+      const children = await commands.executeCommand<TypeHierarchyItem[]>("vscode.provideSubtypes", items[0]);
+      assert.deepEqual(children.map(item => item.name), ["Leaf"]);
+
+      editor.selection = new Selection(position, position);
+      await commands.executeCommand("editor.action.goToImplementation");
+      await eventually(() => editor.selection.start.isEqual(new Position(2, 6)),
+        "Go to Implementation did not open the direct subclass");
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
+  test("finds local class references and highlights enum references in the unsaved buffer", async () => {
+    const document = await workspace.openTextDocument({
+      language: "powershell",
+      content: "class Widget {}\nenum Shade { Red }\n[widget]::new()\n[Shade]::Red\n'[Widget] [Shade]'\n",
+    });
+    await window.showTextDocument(document);
+    try {
+      const references = await commands.executeCommand<Location[]>(
+        "vscode.executeReferenceProvider", document.uri, new Position(2, 2),
+      );
+      assert.equal(references.length, 2);
+      assert.ok(references.every(location => location.uri.toString() === document.uri.toString()));
+      assert.ok(references[0].range.isEqual(new Range(0, 6, 0, 12)));
+      assert.ok(references[1].range.isEqual(new Range(2, 1, 2, 7)));
+
+      const highlights = await commands.executeCommand<DocumentHighlight[]>(
+        "vscode.executeDocumentHighlights", document.uri, new Position(3, 2),
+      );
+      assert.deepEqual(highlights.map(highlight => highlight.kind), [DocumentHighlightKind.Write, DocumentHighlightKind.Read]);
+      assert.ok(highlights[0].range.isEqual(new Range(1, 5, 1, 10)));
+      assert.ok(highlights[1].range.isEqual(new Range(3, 1, 3, 6)));
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
+  test("shows incoming and outgoing calls between script-local functions", async () => {
+    const document = await workspace.openTextDocument({
+      language: "powershell", content: "function Get-Child {}\nfunction Get-Parent {\n  Get-Child\n}\n",
+    });
+    await window.showTextDocument(document);
+    try {
+      const position = new Position(2, 4);
+      const items = await commands.executeCommand<CallHierarchyItem[]>(
+        "vscode.prepareCallHierarchy", document.uri, position,
+      );
+      assert.deepEqual(items.map(item => item.name), ["Get-Child"]);
+      const incoming = await commands.executeCommand<CallHierarchyIncomingCall[]>("vscode.provideIncomingCalls", items[0]);
+      assert.deepEqual(incoming.map(call => call.from.name), ["Get-Parent"]);
+      assert.ok(incoming[0].fromRanges[0].isEqual(new Range(2, 2, 2, 11)));
+      const outgoing = await commands.executeCommand<CallHierarchyOutgoingCall[]>("vscode.provideOutgoingCalls", incoming[0].from);
+      assert.deepEqual(outgoing.map(call => call.to.name), ["Get-Child"]);
+      const declarations = await commands.executeCommand<Location[]>("vscode.executeDeclarationProvider", document.uri, position);
+      assert.ok(declarations[0].range.isEqual(new Range(0, 9, 0, 18)));
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
+  test("shows inlay hints for positional literals in a local function call", async () => {
+    const document = await workspace.openTextDocument({
+      language: "powershell", content: "function Show-Pair($First, $Second) {}\nShow-Pair 'some text' 42\nShow-Pair -First value\n",
+    });
+    await window.showTextDocument(document);
+    try {
+      const hints = await commands.executeCommand<InlayHint[]>(
+        "vscode.executeInlayHintProvider", document.uri, new Range(0, 0, 3, 0),
+      );
+      assert.deepEqual(hints.map(hint => hint.label), ["-First:", "-Second:"]);
+      assert.ok(hints[0].position.isEqual(new Position(1, 10)));
+      assert.ok(hints[1].position.isEqual(new Position(1, 22)));
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
+  test("finds functions, classes and enums in an unopened workspace file and opens their declarations", async () => {
+    const root = workspace.workspaceFolders?.[0]?.uri;
+    assert.ok(root);
+    const target = Uri.joinPath(root, "workspace-symbol.psm1");
+    const document = await workspace.openTextDocument(Uri.joinPath(root, "debug.ps1"));
+    await window.showTextDocument(document);
+    try {
+      assert.ok(!workspace.textDocuments.some(open => open.uri.toString() === target.toString()));
+      const extension = extensions.getExtension("powershell-lsp.native-powershell-lsp");
+      assert.ok(extension);
+      await extension.activate();
+      const symbols = await commands.executeCommand<SymbolInformation[]>(
+        "vscode.executeWorkspaceSymbolProvider", "WorkspaceSymbolFixture",
+      );
+      for (const [name, kind, line] of [
+        ["Get-WorkspaceSymbolFixture", SymbolKind.Function, 2],
+        ["WorkspaceSymbolFixtureClass", SymbolKind.Class, 3],
+        ["WorkspaceSymbolFixtureEnum", SymbolKind.Enum, 4],
+      ] as const) {
+        const symbol = symbols.find(item => item.name === name);
+        assert.ok(symbol, `Workspace search did not return ${name}`);
+        assert.equal(symbol.kind, kind);
+        assert.equal(symbol.location.uri.toString(), target.toString());
+        await commands.executeCommand("vscode.open", symbol.location.uri, { selection: symbol.location.range });
+        assert.equal(window.activeTextEditor?.selection.start.line, line);
+      }
+    } finally {
+      await commands.executeCommand("workbench.action.closeAllEditors");
+    }
+  });
+
+  test("renames a function declaration and its call as one editor edit", async () => {
+    const document = await workspace.openTextDocument({
+      language: "powershell", content: "function Get-Before {}\nget-before\n",
+    });
+    await window.showTextDocument(document);
+    try {
+      const edit = await commands.executeCommand<WorkspaceEdit>(
+        "vscode.executeDocumentRenameProvider", document.uri, new Position(1, 5), "Get-After",
+      );
+      assert.ok(edit && await workspace.applyEdit(edit));
+      assert.equal(document.getText(), "function Get-After {}\nGet-After\n");
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
+  test("moves a PowerShell script using workspace.applyEdit and updates only its open caller", async () => {
+    const root = workspace.workspaceFolders?.[0]?.uri;
+    assert.ok(root);
+    const folder = Uri.joinPath(root, `.file-rename-${randomUUID()}`);
+    const destination = Uri.joinPath(folder, "moved scripts");
+    const caller = Uri.joinPath(folder, "open #caller.ps1");
+    const closed = Uri.joinPath(folder, "closed.ps1");
+    const before = Uri.joinPath(folder, "old script.ps1");
+    const after = Uri.joinPath(destination, "new script.ps1");
+    const original = '. "$PSScriptRoot/old script.ps1"\n';
+    const dependency = "# dependency contents\n";
+    try {
+      await workspace.fs.createDirectory(destination);
+      await writeFile(caller.fsPath, original);
+      await writeFile(closed.fsPath, original);
+      await writeFile(before.fsPath, dependency);
+      const document = await workspace.openTextDocument(caller);
+      await window.showTextDocument(document);
+      await eventually(async () => (await commands.executeCommand<DocumentLink[]>("vscode.executeLinkProvider", caller))
+        .some(link => link.target?.toString() === before.toString()), "The open caller did not resolve its PowerShell dependency");
+
+      const previousEdit = { documentChanges: [{ textDocument: { uri: caller.toString(), version: document.version }, edits: [] }] };
+      assert.ok(matchesOpenDocumentVersions(previousEdit, workspace.textDocuments));
+      const edit = new WorkspaceEdit();
+      edit.renameFile(before, after);
+      assert.ok(await workspace.applyEdit(edit));
+      assert.equal(document.getText(), '. "$PSScriptRoot/moved scripts/new script.ps1"\n');
+      assert.ok(!matchesOpenDocumentVersions(previousEdit, workspace.textDocuments), "A stale version survived the editor handoff");
+      assert.equal(await readFile(after.fsPath, "utf8"), dependency);
+      assert.equal(await readFile(closed.fsPath, "utf8"), original);
+      assert.equal(existsSync(before.fsPath), false);
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+      await rm(folder.fsPath, { recursive: true, force: true });
+    }
+  });
+
+  test("formats nested PowerShell indentation with the editor's spacing options", async () => {
+    const document = await workspace.openTextDocument({
+      language: "powershell", content: "function Get-Example {\nif ($true) {\n$value = 1\n}\n}\n",
+    });
+    const editor = await window.showTextDocument(document);
+    try {
+      const edits = await commands.executeCommand<TextEdit[]>(
+        "vscode.executeFormatDocumentProvider", document.uri, { insertSpaces: true, tabSize: 2 },
+      );
+      assert.ok(await editor.edit(builder => {
+        for (const edit of edits) {
+          builder.replace(edit.range, edit.newText);
+        }
+      }));
+      assert.equal(document.getText(), "function Get-Example {\n  if ($true) {\n    $value = 1\n  }\n}\n");
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
+  test("reindents only the closing brace line while typing", async () => {
+    const opening = "function Get-Example {\n  if ($true) {\nWrite-Output 'leave this line alone'\n";
+    const document = await workspace.openTextDocument({ language: "powershell", content: `${opening}      \n}\n` });
+    const configuration = workspace.getConfiguration("editor", { uri: document.uri, languageId: document.languageId });
+    const previous = configuration.inspect<boolean>("formatOnType")?.globalLanguageValue;
+    const editor = await window.showTextDocument(document);
+    try {
+      await configuration.update("formatOnType", true, true, true);
+      const extension = extensions.getExtension("powershell-lsp.native-powershell-lsp");
+      assert.ok(extension);
+      await extension.activate();
+      editor.options = { insertSpaces: true, tabSize: 2 };
+      editor.selection = new Selection(3, 6, 3, 6);
+      await commands.executeCommand("type", { text: "}" });
+      await eventually(() => document.getText() === `${opening}  }\n}\n`,
+        "Typing the closing brace did not reindent just its own line");
+    } finally {
+      await configuration.update("formatOnType", previous, true, true);
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
+  test("shows inline values and pages local arrays at a saved-script breakpoint", async () => {
+    const fixture = workspace.workspaceFolders?.[0];
+    assert.ok(fixture);
+    const script = Uri.joinPath(fixture.uri, "debug.ps1");
+    const document = await workspace.openTextDocument(script);
+    await window.showTextDocument(document);
+    const breakpoint = new SourceBreakpoint(new Location(script, new Position(3, 0)));
+    debug.addBreakpoints([breakpoint]);
+
+    let tracker: ReturnType<typeof debug.registerDebugAdapterTrackerFactory> | undefined;
+    const messages: string[] = [];
+    let stops = 0;
+    let terminated = false;
+    let timeout: ReturnType<typeof setTimeout>;
+    const stopped = new Promise<DebugSession>((resolve, reject) => {
+      timeout = setTimeout(() => reject(new Error(`No PowerShell breakpoint stop: ${messages.join(", ")}`)), 10_000);
+      tracker = debug.registerDebugAdapterTrackerFactory("powershell-lsp", {
+        createDebugAdapterTracker(session) {
+          return {
+            onWillReceiveMessage(message) {
+              messages.push(`request ${String(message.command)}`);
+            },
+            onDidSendMessage(message) {
+              messages.push(message.type === "event" ? `event ${String(message.event)}` :
+                `response ${String(message.command)} ${String(message.success)}`);
+              if (message.type === "event" && message.event === "stopped" && message.body.reason === "breakpoint") {
+                stops++;
+                resolve(session);
+              } else if (message.type === "event" && message.event === "terminated") {
+                terminated = true;
+              }
+            },
+          };
+        },
+      });
+    });
+    let session: DebugSession | undefined;
+    try {
+      const [, stoppedSession] = await Promise.all([
+        debug.startDebugging(workspace.workspaceFolders?.[0], {
+          type: "powershell-lsp", request: "launch", name: "Test PowerShell", script: script.fsPath,
+        }).then(started => assert.ok(started)),
+        stopped,
+      ]);
+      session = stoppedSession;
+      const { stackFrames } = await session.customRequest("stackTrace", { threadId: 1 });
+      assert.equal(stackFrames[0].line, 4);
+      const { scopes } = await session.customRequest("scopes", { frameId: stackFrames[0].id });
+      const { variables } = await session.customRequest("variables", { variablesReference: scopes[0].variablesReference });
+      assert.ok(variables.some(({ name, value }: { name: string; value: string }) => name === "word" && value === "hello"));
+      const inlineValues = await commands.executeCommand<InlineValue[]>(
+        "vscode.executeInlineValueProvider", script, new Range(0, 0, 4, document.lineAt(4).text.length),
+        { frameId: stackFrames[0].id, stoppedLocation: document.lineAt(3).range },
+      );
+      const lookup = (inlineValues ?? []).find(value => "variableName" in value && value.variableName === "word");
+      assert.ok(lookup && "caseSensitiveLookup" in lookup, "The stopped line must offer a lookup for $word");
+      assert.equal(lookup.caseSensitiveLookup, false);
+      assert.equal(document.getText(lookup.range), "$word");
+      assert.ok(inlineValues.every(value => value.range.start.line === 3));
+      const items = variables.find(({ name }: { name: string }) => name === "items");
+      assert.ok(items?.variablesReference > 0, "The stopped PowerShell array must be expandable");
+      const { variables: elements } = await session.customRequest("variables", { variablesReference: items.variablesReference });
+      assert.deepEqual(elements, [
+        { name: "[0]", value: "first", variablesReference: 0 },
+        { name: "[1]", value: "42", variablesReference: 0 },
+      ]);
+      const many = variables.find(({ name }: { name: string }) => name === "many");
+      assert.ok(many?.variablesReference > 0);
+      const { variables: page } = await session.customRequest("variables", {
+        variablesReference: many.variablesReference, filter: "indexed", start: 298, count: 10,
+      });
+      assert.deepEqual(page, [
+        { name: "[298]", value: "298", variablesReference: 0 },
+        { name: "[299]", value: "299", variablesReference: 0 },
+      ]);
+      assert.equal(many.indexedVariables, 300);
+      assert.deepEqual(await session.customRequest("evaluate", {
+        expression: "$many", frameId: stackFrames[0].id, context: "watch",
+      }), { result: many.value, variablesReference: many.variablesReference, indexedVariables: 300 });
+      const evaluated = await session.customRequest("evaluate", {
+        expression: "$WORD", frameId: stackFrames[0].id, context: "watch",
+      });
+      assert.deepEqual(evaluated, { result: "hello", variablesReference: 0 });
+      await assert.rejects(Promise.resolve(session.customRequest("evaluate", {
+        expression: "$word = 'changed'", frameId: stackFrames[0].id, context: "watch",
+      })), /only supports plain PowerShell variables/);
+      const repl = (expression: string) => Promise.resolve(stoppedSession.customRequest("evaluate", {
+        expression, frameId: stackFrames[0].id, context: "repl",
+      }));
+      assert.deepEqual(await repl("($word + ' world')"), { result: "hello world", variablesReference: 0 });
+      await assert.rejects(repl("Get-Variable word"), /not commands/);
+      await assert.rejects(repl("$word = 'changed'"), /not commands, assignments/);
+      await assert.rejects(repl("($word"), /missing closing/i);
+      await assert.rejects(repl("1 / 0"), /divide by zero/i);
+      assert.deepEqual(await repl("$word"), { result: "hello", variablesReference: 0 });
+      const { breakpoints } = await session.customRequest("setBreakpoints", {
+        source: { path: script.fsPath }, breakpoints: [{ line: 500 }, { line: 5 }],
+      });
+      assert.equal(breakpoints.length, 2);
+      assert.equal(breakpoints[0].verified, false, "A line past the end of the saved script must be unverified");
+      assert.match(breakpoints[0].message, /end of/i);
+      assert.equal(breakpoints[1].verified, true);
+      assert.equal(breakpoints[1].line, 5);
+      await session.customRequest("continue", { threadId: 1 });
+      await eventually(() => stops === 2 || terminated, "The valid mixed breakpoint did not stop the script");
+      assert.equal(stops, 2);
+      const afterUpdate = await session.customRequest("stackTrace", { threadId: 1 });
+      assert.equal(afterUpdate.stackFrames[0].line, 5);
+      await session.customRequest("continue", { threadId: 1 });
+      await eventually(() => terminated, "The script did not finish after resuming");
+    } finally {
+      clearTimeout(timeout!);
+      tracker?.dispose();
+      if (session && !terminated) {
+        await debug.stopDebugging(session);
+      }
+      debug.removeBreakpoints([breakpoint]);
+    }
+  });
+
+  test("runs a saved PowerShell script without debugging", async () => {
+    const fixture = workspace.workspaceFolders?.[0];
+    assert.ok(fixture);
+    const script = Uri.joinPath(fixture.uri, "run-without-debugging.ps1");
+    const breakpoint = new SourceBreakpoint(new Location(script, new Position(1, 0)));
+    const events: string[] = [];
+    const output: string[] = [];
+    let noDebug: unknown;
+    let session: DebugSession | undefined;
+    const tracker = debug.registerDebugAdapterTrackerFactory("powershell-lsp", {
+      createDebugAdapterTracker(started) {
+        session = started;
+        return {
+          onWillReceiveMessage(message) {
+            if (message.command === "launch") {
+              noDebug = message.arguments?.noDebug;
+            }
+          },
+          onDidSendMessage(message) {
+            if (message.type === "event") {
+              events.push(message.event);
+              if (message.event === "output") {
+                output.push(message.body.output);
+              }
+            }
+          },
+        };
+      },
+    });
+
+    debug.addBreakpoints([breakpoint]);
+    try {
+      assert.ok(await debug.startDebugging(fixture, {
+        type: "powershell-lsp", request: "launch", name: "Run Saved PowerShell Script", script: script.fsPath,
+        args: ["-Name; Write-Output unexpected", ""],
+      }, { noDebug: true }));
+      await eventually(() => events.includes("terminated") || events.includes("stopped"),
+        "The script did not finish running without debugging");
+      assert.equal(noDebug, true);
+      assert.ok(!events.includes("stopped"), "A configured breakpoint stopped Run Without Debugging");
+      assert.ok(events.includes("terminated"));
+      assert.deepEqual(output, ["Ran <-Name; Write-Output unexpected> and <>\n"]);
+    } finally {
+      if (session && debug.activeDebugSession === session) {
+        await debug.stopDebugging(session);
+      }
+      tracker.dispose();
+      debug.removeBreakpoints([breakpoint]);
+    }
+  });
+
+  test("stops at a function breakpoint and pages its call stack", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "powershell-lsp-function-breakpoint-"));
+    const path = join(directory, "function-breakpoint.ps1");
+    const breakpoint = new FunctionBreakpoint("get-debugexample");
+    const name = "PowerShell function breakpoint";
+    let session: DebugSession | undefined;
+    let verified = false;
+    let stopped = false;
+    let terminated = false;
+    const tracker = debug.registerDebugAdapterTrackerFactory("powershell-lsp", {
+      createDebugAdapterTracker(candidate) {
+        if (candidate.name !== name) {
+          return undefined;
+        }
+        session = candidate;
+        return {
+          onDidSendMessage(message) {
+            if (message.type === "response" && message.command === "setFunctionBreakpoints") {
+              verified = message.success === true && message.body?.breakpoints?.[0]?.verified === true;
+            } else if (message.type === "event" && message.event === "stopped") {
+              stopped = message.body.reason === "function breakpoint";
+            } else if (message.type === "event" && message.event === "terminated") {
+              terminated = true;
+            }
+          },
+        };
+      },
+    });
+    try {
+      await writeFile(path, "function Get-DebugExample { 'called' }\n$marker = 'before call'\nGet-DebugExample\n");
+      debug.addBreakpoints([breakpoint]);
+      assert.ok(await debug.startDebugging(workspace.workspaceFolders?.[0], {
+        type: "powershell-lsp", request: "launch", name, script: path,
+      }));
+      await eventually(() => stopped || terminated, "The function breakpoint did not stop the PowerShell script");
+      assert.ok(verified && stopped && session, "The requested function breakpoint was not verified and hit");
+      const { stackFrames } = await session.customRequest("stackTrace", { threadId: 1 });
+      assert.equal(Uri.file(stackFrames[0].source.path).toString(), Uri.file(path).toString());
+      assert.equal(stackFrames[0].line, 3);
+      assert.ok(stackFrames.length >= 2, "The function call must have a caller frame");
+      assert.deepEqual(await session.customRequest("stackTrace", { threadId: 1, startFrame: 1, levels: 1 }), {
+        stackFrames: [stackFrames[1]], totalFrames: stackFrames.length,
+      });
+      assert.deepEqual(await session.customRequest("evaluate", {
+        expression: "$marker", frameId: stackFrames[0].id, context: "watch",
+      }), { result: "before call", variablesReference: 0 });
+      await session.customRequest("continue", { threadId: 1 });
+      await eventually(() => terminated, "The script did not finish after continuing from the function breakpoint");
+    } finally {
+      tracker.dispose();
+      if (session && !terminated) {
+        await debug.stopDebugging(session);
+      }
+      debug.removeBreakpoints([breakpoint]);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("interpolates a PowerShell logpoint without stopping the script", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "powershell-lsp-logpoint-"));
+    const script = Uri.file(join(directory, "logpoint.ps1"));
+    const point = new SourceBreakpoint(new Location(script, new Position(1, 0)), true,
+      undefined, undefined, "count={$count + 1}");
+    const messages: string[] = [];
+    const output: string[] = [];
+    let session: DebugSession | undefined;
+    const tracker = debug.registerDebugAdapterTrackerFactory("powershell-lsp", {
+      createDebugAdapterTracker(started) {
+        session = started;
+        return {
+          onDidSendMessage(message) {
+            messages.push(message.type === "event" ? String(message.event) :
+              `${message.command}: ${message.success ? "ok" : message.message}`);
+            if (message.event === "output" && typeof message.body?.output === "string") {
+              output.push(message.body.output);
+            }
+          },
+        };
+      },
+    });
+    try {
+      await writeFile(script.fsPath, "foreach ($count in 1..2) {\n  $copy = $count\n}\n");
+      debug.addBreakpoints([point]);
+      assert.ok(await debug.startDebugging(workspace.workspaceFolders?.[0], {
+        type: "powershell-lsp", request: "launch", name: "Test PowerShell Logpoint", script: script.fsPath,
+      }));
+      await eventually(() => messages.includes("terminated") || messages.includes("stopped"),
+        `PowerShell did not complete the logpoint script: ${messages}`);
+      assert.ok(messages.includes("setBreakpoints: ok"), messages.join(", "));
+      assert.ok(!messages.includes("stopped"), "A logpoint must not pause the script");
+      assert.deepEqual(output.map(line => line.trim()), ["count=2", "count=3"]);
+    } finally {
+      if (session && debug.activeDebugSession === session) {
+        await debug.stopDebugging(session);
+      }
+      tracker.dispose();
+      debug.removeBreakpoints([point]);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("passes literal arguments and edits standalone breakpoints while running and paused", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "powershell-lsp-pause-"));
+    const script = Uri.file(join(directory, "pause.ps1"));
+    const ready = join(directory, "ready");
+    const release = join(directory, "release");
+    const finished = join(directory, "finished");
+    const original = new SourceBreakpoint(new Location(script, new Position(3, 0)));
+    const events: string[] = [];
+    let session: DebugSession | undefined;
+    const tracker = debug.registerDebugAdapterTrackerFactory("powershell-lsp", {
+      createDebugAdapterTracker(started) {
+        session = started;
+        return {
+          onDidSendMessage(message) {
+            if (message.type === "event") {
+              events.push(message.event === "stopped" ? message.body.reason : message.event);
+            }
+          },
+        };
+      },
+    });
+    try {
+      await writeFile(script.fsPath, "param([string]$Word, [string]$Empty, [string]$SwitchLike)\n" +
+        `[IO.File]::WriteAllText(${quote(ready)}, "$Word|$Empty|$SwitchLike")\n` +
+        `while (-not [IO.File]::Exists(${quote(release)})) { Start-Sleep -Milliseconds 50 }\n` +
+        "$afterLoop = 'done'\n" +
+        "$beforeFinish = $afterLoop\n" +
+        `[IO.File]::WriteAllText(${quote(finished)}, "$($afterLoop):$(@(Get-PSBreakpoint).Count)")\n`);
+      debug.addBreakpoints([original]);
+      assert.ok(await debug.startDebugging(workspace.workspaceFolders?.[0], {
+        type: "powershell-lsp", request: "launch", name: "Pause Running PowerShell", script: script.fsPath,
+        args: ["name with spaces; literal", "", "-NotAParameter"],
+      }));
+      await eventually(() => existsSync(ready), `PowerShell did not reach the running loop: ${events}`);
+      assert.equal(await readFile(ready, "utf8"), "name with spaces; literal||-NotAParameter");
+      assert.ok(session);
+      await assert.rejects(Promise.resolve(session.customRequest("evaluate", {
+        expression: "1 + 1", context: "repl",
+      })), /Stop in the top PowerShell stack frame/);
+      assert.deepEqual(await session.customRequest("setBreakpoints", {
+        source: { path: script.fsPath }, breakpoints: [{ line: 5 }],
+      }), { breakpoints: [{ verified: true, line: 5 }] });
+      assert.ok(!events.some(event => ["breakpoint", "pause", "step"].includes(event)),
+        `Updating a running breakpoint unexpectedly stopped the script: ${events}`);
+      await session.customRequest("pause", { threadId: 1 });
+      await eventually(() => events.includes("pause"), `PowerShell did not report a pause stop: ${events}`);
+      const { stackFrames } = await session.customRequest("stackTrace", { threadId: 1 });
+      assert.equal(stackFrames[0].source.path, script.fsPath);
+      assert.equal(stackFrames[0].line, 3);
+      await writeFile(release, "");
+      assert.ok(!existsSync(finished), "The paused script ran before Continue");
+      await session.customRequest("continue", { threadId: 1 });
+      await eventually(() => events.includes("breakpoint"), "The replacement breakpoint was not hit");
+      const replacement = await session.customRequest("stackTrace", { threadId: 1 });
+      assert.equal(replacement.stackFrames[0].line, 5);
+      assert.deepEqual(await session.customRequest("setBreakpoints", {
+        source: { path: script.fsPath }, breakpoints: [{ line: 6 }, { line: 6 }],
+      }), { breakpoints: [{ verified: true, line: 6 }, { verified: true, line: 6 }] });
+      await session.customRequest("continue", { threadId: 1 });
+      await eventually(() => events.filter(event => event === "breakpoint").length === 2, "The paused update was not hit");
+      const pausedReplacement = await session.customRequest("stackTrace", { threadId: 1 });
+      assert.equal(pausedReplacement.stackFrames[0].line, 6);
+      assert.deepEqual(await session.customRequest("setBreakpoints", {
+        source: { path: script.fsPath }, breakpoints: [],
+      }), { breakpoints: [] });
+      await session.customRequest("continue", { threadId: 1 });
+      await eventually(() => events.includes("terminated"), "The script did not terminate after Continue");
+      assert.equal(await readFile(finished, "utf8"), "done:0");
+    } finally {
+      if (session && debug.activeDebugSession === session) {
+        await debug.stopDebugging(session);
+      }
+      tracker.dispose();
+      debug.removeBreakpoints([original]);
+      await commands.executeCommand("workbench.action.closeActiveEditor");
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("uses isolated completion, prioritizes the shared terminal, and falls back while busy", async () => {
+    const configuration = workspace.getConfiguration("powershellLsp");
+    const previous = configuration.inspect<boolean>("loadTerminalProfiles")?.globalValue;
+    await configuration.update("loadTerminalProfiles", false, true);
+    const directory = await mkdtemp(join(tmpdir(), "powershell-lsp-test-"));
+    const document = await workspace.openTextDocument({
+      language: "powershell",
+      content: "function Get-LspExampleStatic {}\nGet-LspEx\n$LspExampleV\nWrite-Outp\n",
+    });
+    await window.showTextDocument(document);
+    const complete = async (position: Position) => (await commands.executeCommand<CompletionList | undefined>(
+      "vscode.executeCompletionItemProvider", document.uri, position,
+    ))?.items.filter(item => item.detail === "PowerShell session" || item.detail === "Isolated PowerShell" ||
+      item.detail === "Function in this document") ?? [];
+    const commandPosition = new Position(1, 9);
+    const builtinPosition = new Position(3, 10);
+    let terminal: Terminal | undefined;
+    try {
+      await eventually(async () => (await complete(commandPosition)).some(item => item.label === "Get-LspExampleStatic"),
+        "No completion for the function defined in the document");
+      assert.ok((await complete(builtinPosition)).some(
+        item => item.label === "Write-Output" && item.detail === "Isolated PowerShell",
+      ));
+      const opening = performance.now();
+      terminal = await commands.executeCommand<Terminal>("powershellLsp.openSession");
+      assert.ok(terminal);
+      assert.ok(await terminal.processId, `No PowerShell terminal process: ${JSON.stringify(terminal.exitStatus)}`);
+      await eventually(async () => (await complete(builtinPosition)).some(
+        item => item.label === "Write-Output" && item.detail === "PowerShell session",
+      ), "The PowerShell shared terminal did not become ready");
+      const ready = join(directory, "ready");
+      terminal.sendText(
+        "function global:Get-LspExampleLive {}; $global:LspExampleVariable = 42; " +
+        `[IO.File]::WriteAllText(${quote(ready)}, '')`,
+      );
+      await eventually(() => existsSync(ready), "PowerShell did not execute the shared terminal command");
+      const promptMs = performance.now() - opening;
+      await eventually(async () => {
+        const items = await complete(commandPosition);
+        const live = items.find(item => item.label === "Get-LspExampleLive" && item.detail === "PowerShell session");
+        if (!live) {
+          return false;
+        }
+        assert.ok(live.range instanceof Range && live.range.isEqual(new Range(1, 0, 1, 9)));
+        assert.ok(items.some(item => item.label === "Get-LspExampleStatic"));
+        return true;
+      }, "No completion for the function defined in the terminal");
+      const variablePosition = new Position(2, 12);
+      const completing = performance.now();
+      const variables = await complete(variablePosition);
+      const liveCompletionMs = performance.now() - completing;
+      assert.ok(variables.some(item => item.detail === "PowerShell session" &&
+        (item.insertText ?? item.label) === "$LspExampleVariable"), JSON.stringify(variables));
+      assert.equal(await commands.executeCommand<Terminal>("powershellLsp.openSession"), terminal);
+
+      const busy = join(directory, "busy");
+      terminal.sendText(`[IO.File]::WriteAllText(${quote(busy)}, ''); Start-Sleep -Seconds 15`);
+      await eventually(() => existsSync(busy), "The shared terminal did not start its long-running command");
+      const started = performance.now();
+      assert.deepEqual((await complete(commandPosition)).map(item => item.label), ["Get-LspExampleStatic"]);
+      assert.ok(performance.now() - started < 1500, "Busy shared terminal held up completion");
+      assert.deepEqual(await complete(builtinPosition), [], "A busy terminal must not fall through to the isolated session");
+
+      const closed = new Promise<void>(resolve => {
+        const subscription = window.onDidCloseTerminal(closedTerminal => {
+          if (closedTerminal === terminal) {
+            subscription.dispose();
+            resolve();
+          }
+        });
+      });
+      terminal.dispose();
+      await closed;
+      assert.deepEqual((await complete(commandPosition)).map(item => item.label), ["Get-LspExampleStatic"]);
+      assert.ok((await complete(builtinPosition)).some(
+        item => item.label === "Write-Output" && item.detail === "Isolated PowerShell",
+      ));
+      logSharedTiming("shared-terminal-open-to-prompt-ms", promptMs);
+      logSharedTiming("shared-terminal-idle-completion-ms", liveCompletionMs);
+    } finally {
+      terminal?.dispose();
+      await configuration.update("loadTerminalProfiles", previous, true);
+      await rm(directory, { recursive: true, force: true });
+      await commands.executeCommand("workbench.action.closeActiveEditor");
+    }
+  });
+
+  test("opens a literal relative file from the shared terminal with psEditor", async () => {
+    const configuration = workspace.getConfiguration("powershellLsp");
+    const previous = configuration.inspect<boolean>("loadTerminalProfiles")?.globalValue;
+    const directory = await mkdtemp(join(tmpdir(), "powershell-lsp-pseditor-"));
+    const file = Uri.file(join(directory, "open[example].txt"));
+    const ready = join(directory, "ready");
+    const opened = join(directory, "open-result");
+    let terminal: Terminal | undefined;
+    try {
+      await configuration.update("loadTerminalProfiles", false, true);
+      await writeFile(file.fsPath, "Opened from PowerShell");
+      const previousTerminals = new Set(window.terminals);
+      await commands.executeCommand("powershellLsp.openSession");
+      await eventually(() => {
+        terminal = window.terminals.find(candidate => candidate.name === "PowerShell LSP" && !previousTerminals.has(candidate));
+        return terminal !== undefined;
+      }, "The extension did not open a shared terminal");
+      assert.ok(terminal);
+      const shared = terminal;
+      assert.ok(await shared.processId);
+      let nextProbe = 0;
+      await eventually(() => {
+        if (existsSync(ready)) return true;
+        if (performance.now() >= nextProbe) {
+          shared.sendText(`[IO.File]::WriteAllText(${quote(ready)}, [string]($null -ne $global:psEditor))`);
+          nextProbe = performance.now() + 350;
+        }
+        return false;
+      }, `The shared terminal did not accept input: ${JSON.stringify(shared.exitStatus)}`);
+      assert.equal(await readFile(ready, "utf8"), "True", "The shared terminal did not expose $psEditor");
+
+      terminal.sendText(`Set-Location -LiteralPath ${quote(directory)}; ` +
+        "try { $psEditor.Workspace.OpenFile('./open[example].txt'); $problem = '' } " +
+        "catch { $problem = $_.Exception.Message }; " +
+        `[IO.File]::WriteAllText(${quote(opened)}, $problem)`);
+      await eventually(() => existsSync(opened), "The terminal did not finish its $psEditor call");
+      assert.equal(await readFile(opened, "utf8"), "", "$psEditor rejected the existing file");
+      await eventually(() => window.activeTextEditor?.document.uri.fsPath === file.fsPath,
+        "$psEditor did not open the literal relative file");
+      assert.equal(window.activeTextEditor?.document.getText(), "Opened from PowerShell");
+
+      for (const [path, name, message] of [
+        ["./missing.txt", "missing-error", /missing\.txt/i],
+        ["Env:PATH", "provider-error", /local filesystem path/i],
+      ] as const) {
+        const errorReport = join(directory, name);
+        terminal.sendText(`try { $psEditor.Workspace.OpenFile(${quote(path)}); $problem = 'unexpected success' } ` +
+          "catch { $problem = $_.Exception.Message }; " +
+          `[IO.File]::WriteAllText(${quote(errorReport)}, $problem)`);
+        await eventually(() => existsSync(errorReport), `$psEditor did not report the failed file open: ${path}`);
+        assert.match(await readFile(errorReport, "utf8"), message);
+      }
+    } finally {
+      terminal?.dispose();
+      await configuration.update("loadTerminalProfiles", previous, true);
+      await commands.executeCommand("workbench.action.closeActiveEditor");
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("attaches to the owned terminal, replaces breakpoints, and detaches without stopping the script", async () => {
+    const configuration = workspace.getConfiguration("powershellLsp");
+    const previous = configuration.inspect<boolean>("loadTerminalProfiles")?.globalValue;
+    await configuration.update("loadTerminalProfiles", false, true);
+    const directory = await mkdtemp(join(tmpdir(), "powershell-lsp-debug-"));
+    const script = Uri.file(join(directory, "shared[example].ps1"));
+    const ready = join(directory, "ready");
+    const waiting = join(directory, "waiting");
+    const release = join(directory, "release");
+    const finished = join(directory, "finished");
+    const remaining = join(directory, "breakpoints");
+    const breakpoints = [
+      new SourceBreakpoint(new Location(script, new Position(0, 0)), true,
+        undefined, undefined, "shared-log={$global:LspSharedWord}"),
+      new SourceBreakpoint(new Location(script, new Position(1, 0)), true, "$word -eq 'from terminal'"),
+      new SourceBreakpoint(new Location(script, new Position(2, 0)), true, "$false"),
+    ];
+    const replacement = new SourceBreakpoint(new Location(script, new Position(4, 0)), true, "$copy -eq 'from terminal'", "1");
+    const messages: string[] = [];
+    const breakpointUpdates = () => messages.filter(message => message === "setBreakpoints: ok").length;
+    const stops: string[] = [];
+    const output: string[] = [];
+    let terminal: Terminal | undefined;
+    let session: DebugSession | undefined;
+    let configuredAt: number | undefined;
+    let firstStopAt: number | undefined;
+    const tracker = debug.registerDebugAdapterTrackerFactory("powershell-lsp", {
+      createDebugAdapterTracker(attached) {
+        session = attached;
+        return {
+          onDidSendMessage(message) {
+            if (message.type === "response" && message.command === "configurationDone" && message.success) {
+              configuredAt ??= performance.now();
+            }
+            messages.push(message.type === "event" ? String(message.event) :
+              `${message.command}: ${message.success ? "ok" : message.message}`);
+            if (message.type === "event" && message.event === "stopped") {
+              firstStopAt ??= performance.now();
+              stops.push(message.body.reason);
+            }
+            if (message.type === "event" && message.event === "output" && typeof message.body?.output === "string") {
+              output.push(message.body.output);
+            }
+          },
+        };
+      },
+    });
+    try {
+      await writeFile(script.fsPath, "$word = $global:LspSharedWord\n$copy = $word\n" +
+        `[IO.File]::WriteAllText(${quote(waiting)}, '')\n` +
+        `while (-not [IO.File]::Exists(${quote(release)})) { Start-Sleep -Milliseconds 50 }\n` +
+        `[IO.File]::WriteAllText(${quote(finished)}, $copy)\nWrite-Output $copy\n`);
+      const document = await workspace.openTextDocument(script);
+      await window.showTextDocument(document);
+      await commands.executeCommand("powershellLsp.openSession");
+      await eventually(() => {
+        terminal = window.terminals.find(candidate => candidate.name === "PowerShell LSP");
+        return terminal !== undefined;
+      }, "The extension did not open a shared terminal");
+      assert.ok(terminal, "The shared terminal closed during startup");
+      assert.ok(await terminal.processId);
+      await eventually(async () => (await commands.executeCommand<CompletionList>(
+        "vscode.executeCompletionItemProvider", document.uri, new Position(5, 10),
+      )).items.some(item => item.label === "Write-Output" && item.detail === "PowerShell session"),
+      "The PowerShell shared terminal did not become ready");
+      terminal.sendText("$global:LspSharedWord = 'from terminal'; " +
+        "Set-PSBreakpoint -Variable UnrelatedTestVariable -Mode Write | Out-Null; " +
+        `[IO.File]::WriteAllText(${quote(ready)}, '')`);
+      await eventually(() => existsSync(ready), "The terminal did not reach its prompt");
+
+      debug.addBreakpoints(breakpoints);
+      const attaching = performance.now();
+      assert.ok(await debug.startDebugging(workspace.workspaceFolders?.[0], {
+        type: "powershell-lsp", request: "attach", name: "Test Shared PowerShell Terminal",
+      }));
+      await eventually(() => messages.includes("configurationDone: ok"), `Could not configure attach: ${messages}`);
+      assert.ok(configuredAt !== undefined);
+      assert.ok(session);
+      const dispatching = performance.now();
+      terminal.sendText(`& ${quote(script.fsPath)}`);
+      await eventually(() => stops.length > 0, "The script did not hit the editor breakpoint");
+      assert.ok(firstStopAt !== undefined);
+      assert.deepEqual(stops, ["breakpoint"]);
+      assert.deepEqual(output, ["shared-log=from terminal\n"]);
+      const { stackFrames } = await session.customRequest("stackTrace", { threadId: 1 });
+      assert.equal(stackFrames[0].source.path, script.fsPath);
+      assert.equal(stackFrames[0].line, 2);
+      const { result } = await session.customRequest("evaluate", {
+        expression: "$word", frameId: stackFrames[0].id, context: "watch",
+      });
+      assert.equal(result, "from terminal");
+      const sharedExpression = await session.customRequest("evaluate", {
+        expression: "$word[-1] -eq 'l'", frameId: stackFrames[0].id, context: "repl",
+      });
+      assert.deepEqual(sharedExpression, { result: "$true", variablesReference: 0 });
+      await assert.rejects(Promise.resolve(session.customRequest("evaluate", {
+        expression: "1 / 0", frameId: stackFrames[0].id, context: "repl",
+      })), /divide by zero/i);
+      const previousUpdates = breakpointUpdates();
+      debug.addBreakpoints([replacement]);
+      await eventually(() => breakpointUpdates() > previousUpdates, "VS Code did not add the replacement breakpoint");
+      await session.customRequest("next", { threadId: 1 });
+      await eventually(() => stops.length > 1, "The shared debugger did not stop after stepping");
+      assert.deepEqual(stops, ["breakpoint", "step"]);
+      const stepped = await session.customRequest("stackTrace", { threadId: 1 });
+      assert.equal(stepped.stackFrames[0].line, 3);
+      debug.removeBreakpoints([breakpoints[2]]);
+      await eventually(() => breakpointUpdates() > previousUpdates + 1, "VS Code did not remove the editor breakpoint");
+      await session.customRequest("continue", { threadId: 1 });
+      await eventually(() => existsSync(waiting), "The terminal script did not reach its running loop");
+      await assert.rejects(Promise.resolve(session.customRequest("setBreakpoints", {
+        source: { path: script.fsPath }, breakpoints: [],
+      })), /unavailable for PowerShell terminal attach\. Pause the script first/);
+      await session.customRequest("pause", { threadId: 1 });
+      await eventually(() => stops.length > 2, `The shared terminal did not stop on pause: ${messages}`);
+      assert.deepEqual(stops, ["breakpoint", "step", "pause"]);
+      const paused = await session.customRequest("stackTrace", { threadId: 1 });
+      assert.equal(paused.stackFrames[0].source.path, script.fsPath);
+      assert.equal(paused.stackFrames[0].line, 4);
+      await writeFile(release, "");
+      assert.equal(existsSync(finished), false);
+      await session.customRequest("continue", { threadId: 1 });
+      await eventually(() => stops.length > 3, "The terminal missed the replacement breakpoint");
+      assert.equal(stops[3], "breakpoint");
+      const updated = await session.customRequest("stackTrace", { threadId: 1 });
+      assert.equal(updated.stackFrames[0].line, 5);
+      assert.equal(existsSync(finished), false);
+
+      await debug.stopDebugging(session);
+      await eventually(() => messages.includes("disconnect: ok"), "The debugger did not detach cleanly");
+      await eventually(() => existsSync(finished), "The paused script did not finish after detach");
+      assert.equal(await readFile(finished, "utf8"), "from terminal");
+      terminal.sendText("$points = @(Get-PSBreakpoint); " +
+        `[IO.File]::WriteAllText(${quote(remaining)}, "$($points.Count):$($points[0].Variable)")`);
+      await eventually(() => existsSync(remaining), "The terminal did not accept commands after detach");
+      assert.equal(await readFile(remaining, "utf8"), "1:UnrelatedTestVariable");
+
+      messages.length = 0;
+      assert.ok(await debug.startDebugging(workspace.workspaceFolders?.[0], {
+        type: "powershell-lsp", request: "attach", name: "Reattach to Shared PowerShell Terminal",
+      }));
+      await eventually(() => messages.includes("configurationDone: ok"), "The debugger could not reattach after disconnect");
+      terminal.dispose();
+      await eventually(() => messages.includes("terminated"), "Closing the owned terminal did not terminate debugging");
+      logSharedTiming("shared-dap-attach-to-configuration-ms", configuredAt - attaching);
+      logSharedTiming("shared-dap-dispatch-to-first-stop-ms", firstStopAt - dispatching);
+    } finally {
+      if (session === debug.activeDebugSession) {
+        await debug.stopDebugging(session);
+      }
+      tracker.dispose();
+      debug.removeBreakpoints([...breakpoints, replacement]);
+      terminal?.dispose();
+      await configuration.update("loadTerminalProfiles", previous, true);
+      await commands.executeCommand("workbench.action.closeActiveEditor");
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+function logSharedTiming(name: string, elapsed: number): void {
+  if (process.env.POWERSHELL_LSP_TEST_TIMINGS === "1") {
+    console.log(`[powershell-lsp-benchmark] ${name}=${elapsed.toFixed(2)}`);
+  }
+}
+
+function quote(value: string): string {
+  return "'" + value.replaceAll("'", "''") + "'";
+}
+
+

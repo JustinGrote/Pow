@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "properties": {
+    "request": { "const": "launch" },
+    "script": {
+      "type": "string",
+      "description": "Absolute path to the saved PowerShell script."
+    }
+  },
+  "required": ["request", "script"]
+}

@@ -1,0 +1,82 @@
+# PowerShell LSP for VS Code
+
+Open a `.ps1`, `.psm1`, or `.psd1` file to start the language server. Opening other languages does not start it. Use PowerShell 7.4 or newer with `pwsh` on the extension host's `PATH`. If the official PowerShell extension is enabled, disable one extension in the workspace so only one language server runs.
+
+The extension provides syntax diagnostics, function outlines, folding, expand selection, semantic highlighting, and navigation and completion for simple calls to functions in the same unsaved or saved document.
+
+Use the folding controls to collapse a multiline `<# ... #>` comment, including comment-based help. The opening and closing lines must not contain code next to the comment.
+
+To see syntax diagnostics for unopened workspace files in the Problems view, enable `"powershellLsp.workspaceDiagnostics": true` and run **Developer: Reload Window**. This startup setting is off by default. After you open a PowerShell buffer, VS Code can request a bounded scan of `.ps1`, `.psm1`, and `.psd1` workspace files. Unsaved buffers take precedence over disk; the scan does not run scripts, import referenced modules, or run analyzer rules.
+
+Use Ctrl+click (Cmd+click on macOS) to open a linked dependency from a saved script. Links cover `. "$PSScriptRoot/file.ps1"` and `& "$PSScriptRoot/file.ps1"`. The server does not load the target or evaluate computed paths.
+
+When you rename or move one `.ps1` file inside the workspace from VS Code, matching simple `$PSScriptRoot` links in other open files can update automatically. Save the edited callers. Closed files, links inside the moved script, symlinks, computed paths, and folder or batch renames are not updated.
+
+If a buffer may contain `using module`, `using assembly`, or a DSC `configuration`, the Problems view explains why parsing was skipped. Static features, indexing, formatting, and live completion are unavailable for that buffer. Matching words in comments or strings can also trigger the check. It applies even in trusted workspaces.
+
+For a call to a uniquely named function declared at script level in the same file, place the cursor on a named argument such as `-Name` and run **Trigger Parameter Hints**. It shows the declared parameters and highlights the one you selected. The same command works inside simple positional literals such as `'apple'` and `42` in `Show-Pair 'apple' 42`. It does not guess bindings for positional expressions, advanced signatures, aliases, or abbreviations.
+
+Hover over a full named argument such as `-Name` to see the local function and parameter names, or use **Go to Definition** to jump to `$Name` in the declaration. Matching is case-insensitive and excludes the colon and value. Both features work in Restricted Mode.
+
+**Go to Definition** also jumps from a plain `$Name` use to its explicit parameter declaration, either in the same function body or at the top level of the same script. Nested scopes, scoped variable names, and splats are not resolved.
+
+Use **Find All References** on `$Name` in the parameter declaration or on `-Name` at a call site. References and editor highlights show the declaration and matching exact named arguments in the current buffer, including unsaved edits. They do not include variable reads inside the function body, aliases, abbreviations, or calls the server cannot resolve statically.
+
+Use **Go to Symbol in Workspace** and start typing a function, class, or enum name to find declarations across open documents and local workspace PowerShell files. Unsaved buffers take precedence. The index is built on demand without executing scripts.
+
+On a PowerShell class name or an explicit type reference such as `[Child]`, use **Go to Implementation** to find its direct subclasses in the same buffer. **Find References** and document highlighting find explicit uses of local classes and enums. These features do not search for imported or .NET types.
+
+Use **Rename Symbol** on a function declaration or its bare call in a script or untitled buffer to update the same document. Choose a verb-noun name. The server declines renames when it finds a conflict, another unresolved mention, or a dynamic invocation it cannot account for. It does not rename exports or callers in other files.
+
+Use **Format Document** or **Format Selection** to normalize indentation inside PowerShell blocks and parentheses using the editor's tab settings. Formatting preserves literal and here-string content, skips continued lines, and does not change spacing within statements.
+
+On a lone missing delimiter diagnostic, use **Quick Fix** to insert a closing brace, parenthesis, or index bracket at the end of the file. The server checks that the edit clears the error; review the placement before keeping it.
+
+On the declaration name of a unique script-level function, choose **Refactor → Add comment-based help**. Fill in the synopsis and description, pressing **Tab** to move between the fields. The action is not offered when existing comments or the declaration's placement make the edit uncertain.
+
+With inline suggestions enabled, type a unique prefix of a function defined in the current script at a command position. Accept the inline text with **Tab**. These suggestions use the current buffer, not the live PowerShell session.
+
+## Live completion
+
+When a client advertises `completionList.itemDefaults` with `editRange`, a completion result with multiple suggestions shares one replacement range if all the edits use it. Other results keep their per-item edits.
+
+In a trusted workspace, the first completion request starts a separate PowerShell process without profiles. It suggests installed commands, parameters, and paths relative to the file being edited. Set `powershellLsp.enableIsolatedCompletion` to `false` to disable this background process.
+
+Run **PowerShell LSP: Open Shared Terminal** to complete from the terminal instead. Define a function or variable at its prompt, then trigger suggestions in a PowerShell editor. While the terminal is busy, the editor falls back to document-local suggestions rather than using a different runspace. Closing the terminal restores the background mode if enabled.
+
+The shared terminal loads the normal PowerShell console profiles by default. Set `powershellLsp.loadTerminalProfiles` to `false` before opening it to skip them. PowerShell can load modules and run custom completers in either live mode. A slow completer can delay the terminal prompt even after the editor falls back to static suggestions. Restricted Mode never uses live completion.
+
+Run `$psEditor.Workspace.OpenFile('./example.ps1')` in the shared terminal to open an existing local file in VS Code. Paths are literal and relative to the terminal's current directory. Other `$psEditor` operations, network paths, and non-filesystem providers are not supported.
+
+## Debug a saved script
+
+In a trusted workspace, select **Debug PowerShell Script** in Run and Debug. Set a line breakpoint before launching. Use the call stack and Variables view to inspect a stopped frame, or add a simple variable such as `$word` to Watch. Watches do not run commands or evaluate arbitrary expressions.
+
+Set **Editor: Inline Values** to **On** to see plain variables such as `$word` on the stopped line. VS Code looks up their current values in the selected stack frame; expressions, scoped names, and splats are not evaluated. For deep call stacks, VS Code loads more frames as needed in **Call Stack**.
+
+In a standalone debug launch, expand a one-dimensional, zero-based array in **Variables** or **Watch**. VS Code groups large arrays into expandable index ranges. The debugger returns at most 256 elements per request and supports up to 256 distinct arrays per stop. Clients without paging see only the first 256 elements. The debugger does not evaluate object properties or expand arbitrary collections.
+
+While stopped in the top stack frame, use the Debug Console to evaluate expressions such as `$word + ' suffix'`, `$count + 1`, or `$items[0]`. This works in standalone and shared-terminal sessions. Commands, assignments, and explicit method calls are not supported in the Debug Console. Evaluation is not sandboxed: operations on objects from the script may still run code. To enter commands in the shared terminal, first resume to its prompt.
+
+Standalone launch uses a separate PowerShell process without profiles. To pass script parameters, add an `args` array to your launch configuration, such as `"args": ["my folder", ""]`. Each entry is a literal positional string; PowerShell does not parse the entries as commands or named parameters.
+
+To run the same saved script without debugging, select **Debug PowerShell Script** and choose **Run > Run Without Debugging** (`Ctrl+F5` by default on Windows and Linux). The script runs once with the same literal arguments and sends its output to the Debug Console. Breakpoints and logpoints are ignored, and the session ends when the script finishes. This applies only to standalone launches, not shared-terminal attach.
+
+Use **Pause** while a script is running to stop at the next executable PowerShell statement. This does not interrupt a blocking command, so the stop can be delayed. In a standalone launch, you can add, edit, or remove line breakpoints while the script is running or paused. Running updates apply without pausing at the next engine checkpoint. A blocking command can make the request time out after about 1.5 seconds, leaving existing breakpoints unchanged. Restricted workspaces can use static language features but cannot start the debugger.
+
+Standalone breakpoints past the end of the saved script are unverified and do not prevent other valid breakpoints in the same file from working. The debugger does not move breakpoints to a different line.
+
+Use **Add Conditional Breakpoint** with an expression such as `$count -eq 3` in either mode. A false condition skips the stop; a condition that throws emits a warning and stops. Conditions use the Debug Console's expression subset, but run inline with the script without a timeout. For **Hit Count**, enter a positive whole number: `3` stops on the third encounter only. Editing or removing the breakpoint resets its count.
+
+Choose **Add Function Breakpoint** in the Breakpoints view and enter a name such as `Get-DebugExample`. A standalone debug launch stops at the caller before PowerShell invokes the named command. Names are case-insensitive and must be unqualified, with no wildcards. Function breakpoints support conditions and hit counts. Set them before launching or while stopped; shared-terminal attach does not support them, and Run Without Debugging ignores them.
+
+Use **Add Logpoint** with a message such as `count={$count + 1}` to write to the Debug Console without stopping. Placeholders use the same expression subset and cannot contain braces. Use `{{` and `}}` for literal braces. Logpoint expression errors are reported without stopping the script.
+
+## Debug in the shared terminal
+
+1. Run **PowerShell LSP: Open Shared Terminal** in a trusted workspace and wait for its prompt.
+2. Set line breakpoints in a saved script. Start **Attach to PowerShell Shared Terminal** in Run and Debug. If needed, add `{ "type": "powershell-lsp", "request": "attach", "name": "Attach to PowerShell Shared Terminal" }` to your launch configurations.
+3. Run the script from the shared terminal. The debugger stops in that terminal's runspace, so the script can use functions and variables defined there.
+4. Choose **Disconnect** to resume a paused script and detach without closing the terminal. The adapter removes its own breakpoints and leaves any you set from PowerShell.
+
+Attach only targets the extension-owned terminal, not arbitrary terminal processes. Shared debugging supports line breakpoints, pause, stepping, and inspection of variables and supported expressions in the top frame. Script output goes to the terminal. Set initial breakpoints before attaching. During an attached session, pause the script before editing breakpoints.

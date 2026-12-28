@@ -1,0 +1,165 @@
+using PowerShellLsp.Worker;
+using StreamJsonRpc;
+
+internal sealed partial class LanguageServer
+{
+    private const string QuickFixKind = "quickfix";
+    private const string AddHelpKind = "refactor.rewrite";
+    private bool codeActions;
+    private bool snippetEdits;
+
+    private CodeActionOptions? InitializeCodeActions(ClientCapabilities capabilities, bool versionedEdits)
+    {
+        codeActions = capabilities.TextDocument?.CodeAction?.CodeActionLiteralSupport is not null && versionedEdits;
+        snippetEdits = codeActions && capabilities.Workspace?.WorkspaceEdit?.SnippetEditSupport == true;
+        return codeActions ? new([QuickFixKind, AddHelpKind]) : null;
+    }
+
+    [JsonRpcMethod("textDocument/codeAction", UseSingleObjectParameterDeserialization = true)]
+    public async Task<CodeAction[]> CodeActions(CodeActionParams value, CancellationToken cancellationToken)
+    {
+        EnsureRunning();
+        if (!codeActions)
+            return [];
+        bool wantFix = IncludesActionKind(value.Context.Only, QuickFixKind);
+        bool wantHelp = IncludesActionKind(value.Context.Only, AddHelpKind);
+        if (!wantFix && !wantHelp)
+            return [];
+
+        var (help, fix) = await WithAnalysisAsync(new(value.TextDocument), (document, result) =>
+            (wantHelp && result.Diagnostics.Length == 0 ? AddCommentHelp(value, document, result) : null,
+             wantFix ? GetClosingDelimiterFix(value, document, result) : null), cancellationToken);
+        if (help is not null)
+            return [help];
+        if (fix is null)
+            return [];
+
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, fix.Obsolete);
+        try
+        {
+            var reparsed = await worker.ExchangeAsync(
+                (stream, token) => AnalysisProtocol.SendRequestAsync(stream, fix.Candidate, token),
+                AnalysisProtocol.ReceiveResponseAsync, waiting.Token);
+            waiting.Token.ThrowIfCancellationRequested();
+            return reparsed.Diagnostics.Length == 0 ? [fix.Action] : [];
+        }
+        catch (OperationCanceledException) when (fix.Obsolete.IsCancellationRequested)
+        {
+            throw new LocalRpcException("The PowerShell document changed.") { ErrorCode = -32801 };
+        }
+    }
+
+    private static bool IncludesActionKind(string[]? only, string kind) =>
+        only is null || Array.Exists(only, prefix => prefix.Length == 0 || kind == prefix ||
+            kind.StartsWith(prefix + ".", StringComparison.Ordinal));
+
+    private CodeAction? AddCommentHelp(CodeActionParams request, TextSnapshot document, AnalysisResponse result)
+    {
+        int start = RequestOffset(document, request.Range.Start);
+        int end = RequestOffset(document, request.Range.End);
+        // The worker projects declaration names only for unique, unscoped functions directly in a root named block.
+        if (end < start || Array.Find(result.Occurrences,
+                item => item.Declaration && item.Start <= start && start < item.End && end <= item.End) is not { } declaration ||
+            Array.Find(result.Functions, item => item.Start < declaration.Start && declaration.End <= item.End &&
+                StringComparer.OrdinalIgnoreCase.Equals(item.Name, declaration.Name)) is not { } function)
+            return null;
+
+        int line = document.LineAt(function.Start);
+        int insertion = document.LineStart(line);
+        var text = document.Text.AsSpan();
+        var indent = text[insertion..function.Start];
+        var prefix = text[function.Start..declaration.Start];
+        const string keyword = "function";
+        if (!OnlyIndentation(indent) || prefix.Length <= keyword.Length ||
+            !prefix.StartsWith(keyword, StringComparison.OrdinalIgnoreCase) || !OnlyIndentation(prefix[keyword.Length..]))
+            return null;
+        if (line > 0 && text[document.LineStart(line - 1)..insertion].TrimEnd().EndsWith("`", StringComparison.Ordinal))
+            return null;
+        if (HasNearbyComments(result, document, function))
+            return null;
+
+        const string synopsis = "Briefly describe what this function does.";
+        const string description = "Describe how to use this function.";
+        var whitespace = indent.ToString();
+        int nextBreak = text[insertion..].IndexOfAny('\r', '\n');
+        int newlineOffset = nextBreak >= 0 ? insertion + nextBreak : insertion - 1;
+        if (nextBreak < 0 && newlineOffset > 0 && text[newlineOffset] == '\n' && text[newlineOffset - 1] == '\r')
+            newlineOffset--;
+        var newline = newlineOffset < 0 || text[newlineOffset] == '\n' ? "\n" :
+            newlineOffset + 1 < text.Length && text[newlineOffset + 1] == '\n' ? "\r\n" : "\r";
+        var synopsisField = snippetEdits ? "${1:" + synopsis + "}" : synopsis;
+        var descriptionField = snippetEdits ? "${2:" + description + "}" : description;
+        var newText = $"{whitespace}<#{newline}{whitespace}.SYNOPSIS{newline}{whitespace}{synopsisField}{newline}{newline}" +
+            $"{whitespace}.DESCRIPTION{newline}{whitespace}{descriptionField}{newline}{whitespace}#>{newline}";
+        if (text.Length + newText.Length > AnalysisProtocol.MaximumTextLength)
+            return null;
+
+        var range = document.Range(insertion, insertion);
+        DocumentEdit edit = snippetEdits ? new SnippetTextEdit(range, new(newText + "$0")) : new TextEdit(range, newText);
+        return new("Add comment-based help", AddHelpKind, [],
+            new([new(new(request.TextDocument.Uri, document.Version), [edit])]));
+    }
+
+    private static bool OnlyIndentation(ReadOnlySpan<char> text) => text.IndexOfAnyExcept(' ', '\t') < 0;
+
+    private static bool HasNearbyComments(AnalysisResponse result, TextSnapshot document, FunctionSymbol function)
+    {
+        var text = document.Text.AsSpan();
+        int first = document.LineAt(function.Start);
+        int last = document.LineAt(function.End);
+        foreach (var comment in result.Highlights)
+        {
+            if (comment.Kind != HighlightKind.Comment)
+                continue;
+            // Don't guess which comments PowerShell treats as help, including comments just outside the declaration.
+            if (comment.End <= function.Start)
+            {
+                if (first - document.LineAt(comment.End) <= 2 && text[comment.End..function.Start].Trim().IsEmpty)
+                    return true;
+            }
+            else if (comment.Start >= function.End)
+            {
+                if (document.LineAt(comment.Start) - last <= 2 && text[function.End..comment.Start].Trim().IsEmpty)
+                    return true;
+            }
+            else
+                return true;
+        }
+        return false;
+    }
+
+    private static ClosingDelimiterFix? GetClosingDelimiterFix(CodeActionParams value, TextSnapshot document, AnalysisResponse result)
+    {
+        if (result.Diagnostics is not [{ } diagnostic])
+            return null;
+        var displayedRange = document.Range(diagnostic.Start, diagnostic.End);
+        if (RequestOffset(document, value.Range.End) < document.OffsetAt(displayedRange.Start) ||
+            RequestOffset(document, value.Range.Start) > document.OffsetAt(displayedRange.End))
+            return null;
+
+        var (delimiter, title) = diagnostic.Code switch
+        {
+            "MissingEndCurlyBrace" => ("}", "Insert closing brace at end of file"),
+            "MissingEndParenthesisInExpression" or "MissingEndParenthesisInSubexpression" =>
+                (")", "Insert closing parenthesis at end of file"),
+            "MissingEndSquareBracket" => ("]", "Insert closing bracket at end of file"),
+            _ => ("", ""),
+        };
+        if (delimiter.Length == 0)
+            return null;
+
+        var text = document.Text;
+        var newline = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" :
+            !text.Contains('\n') && text.Contains('\r') ? "\r" : "\n";
+        var newText = text.EndsWith('\n') || text.EndsWith('\r') ? delimiter + newline : newline + delimiter;
+        if (text.Length + newText.Length > AnalysisProtocol.MaximumTextLength)
+            return null;
+        var eof = document.Range(text.Length, text.Length);
+        var diagnosed = new Diagnostic(displayedRange, diagnostic.Code, diagnostic.Message);
+        var action = new CodeAction(title, QuickFixKind, [diagnosed],
+            new([new(new(value.TextDocument.Uri, document.Version), [new TextEdit(eof, newText)])]));
+        return new(action, text + newText, document.Obsolete.Token);
+    }
+
+    private sealed record ClosingDelimiterFix(CodeAction Action, string Candidate, CancellationToken Obsolete);
+}

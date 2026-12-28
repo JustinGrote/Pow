@@ -1,0 +1,5 @@
+name = "PowerShell"
+grammar = "powershell"
+path_suffixes = ["ps1", "psm1", "psd1"]
+line_comments = ["# "]
+debuggers = ["powershell-lsp"]

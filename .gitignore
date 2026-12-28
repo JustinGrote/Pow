@@ -1,0 +1,10 @@
+bin/
+obj/
+artifacts/
+node_modules/
+dist/
+.astro/
+.vscode-test/
+TestResults/
+testResults.xml
+build-errors.sarif

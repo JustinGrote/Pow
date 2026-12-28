@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "types": ["node", "vscode", "mocha"]
+  },
+  "include": ["src", "test", "vite.config.mts"]
+}

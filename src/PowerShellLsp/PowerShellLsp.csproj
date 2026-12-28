@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>powershell-lsp</AssemblyName>
+    <PublishAot>true</PublishAot>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="StreamJsonRpc" Version="2.26.154" />
+    <ProjectReference Include="../WorkerProtocol/WorkerProtocol.csproj" />
+    <None Include="../../module/*" Link="module/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+    <InternalsVisibleTo Include="PowerShellLsp.Tests" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RuntimeIdentifier>wasi-wasm</RuntimeIdentifier>
+    <UseAppHost>false</UseAppHost>
+    <PublishTrimmed>true</PublishTrimmed>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SelfContained>true</SelfContained>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="BytecodeAlliance.Componentize.DotNet.Wasm.SDK" Version="0.8.0-preview00011" />
+    <PackageReference Include="runtime.linux-x64.microsoft.dotnet.ilcompiler.llvm" Version="10.0.0-rc.1.26306.1" />
+    <Wit Include="$(ZedWitDirectory)" World="extension" Condition="'$(ZedWitDirectory)' != ''" />
+  </ItemGroup>
+  <Target Name="RequireZedWit" BeforeTargets="PrepareForBuild" Condition="'$(ZedWitDirectory)' == ''">
+    <Error Text="Run scripts/Build-ZedExtension.ps1 to obtain the pinned Zed ABI and build the package." />
+  </Target>
+
+  <!-- The pinned generator treats world-level borrowed imports as exported resources in C#. -->
+  <UsingTask TaskName="MapZedResourceBindings" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <BindingFile ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Text.RegularExpressions" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        var source = File.ReadAllText(BindingFile);
+        const string references = @"IExtensionWorldExports\.(Worktree|Project|KeyValueStore)\b";
+        const string destructors = @"(?ms)^            \[global::System.Runtime.InteropServices.UnmanagedCallersOnlyAttribute\(EntryPoint = ""\[dtor\](?:worktree|project|key-value-store)""\)\]\r?\n.*?^            \}\r?\n";
+        if (Regex.IsMatch(source, references))
+        {
+            if (Regex.Matches(source, destructors).Count != 3)
+            {
+                Log.LogError("Unexpected Zed resource bindings. Recheck the generator and WIT ABI.");
+                return false;
+            }
+            File.WriteAllText(BindingFile, Regex.Replace(Regex.Replace(source, destructors, ""),
+                references, "IExtensionWorldImports.$1"));
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <Target Name="FixZedResourceBindings" AfterTargets="WitCompile_GetDependencies">
+    <MapZedResourceBindings BindingFile="$(WitGeneratedFilesRoot)Extension.cs" />
+  </Target>
+</Project>
