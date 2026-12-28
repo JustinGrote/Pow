@@ -27,6 +27,7 @@ public static class CompletionProtocol
 {
     public const int Version = 1;
     public const int MaximumTextLength = 100_000;
+    public const int MaximumChoices = 128;
     private static readonly MessagePackSerializer Serializer = new();
 
     public static Task SendAsync(Stream stream, CompletionRequest request, CancellationToken token) =>
@@ -59,7 +60,7 @@ public static class CompletionProtocol
         var frame = await AnalysisProtocol.ReadFrameAsync(stream, token)
             ?? throw new EndOfStreamException("No PowerShell session response was received.");
         var reply = Serializer.Deserialize<CompletionReply>(frame);
-        if (reply is not { Version: Version, Choices.Length: <= 128, Status: >= CompletionStatus.Ok and <= CompletionStatus.Failed } ||
+        if (reply is not { Version: Version, Choices.Length: <= MaximumChoices, Status: >= CompletionStatus.Ok and <= CompletionStatus.Failed } ||
             reply.Choices.Any(static item =>
             item is not { Text.Length: > 0 and <= 2048, Label.Length: <= 2048, Kind: >= 1 and <= 25 }))
             throw new InvalidDataException("Invalid PowerShell session completion response.");

@@ -1510,6 +1510,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             Assert.Contains(parameters.EnumerateArray(), item =>
                 item.GetProperty("label").GetString() == "LiteralPath" &&
                 item.GetProperty("detail").GetString() == "Isolated PowerShell" &&
+                item.GetProperty("filterText").GetString() == "-LiteralPath" &&
                 item.GetProperty("textEdit").GetProperty("newText").GetString() == "-LiteralPath");
             var paths = await server.RequestAsync("textDocument/completion",
                 new { textDocument, position = new { line = 1, character = 24 } });
@@ -1524,6 +1525,63 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             File.Delete(fixture);
             directory.Delete();
         }
+    }
+
+    [Theory]
+    [InlineData("$PowDocumentVariable = 42\n$PowDocumentV", "$PowDocumentV", "PowDocumentVariable", "$PowDocumentVariable", 6)]
+    [InlineData("[string]$name = ''\n$name.", "", "Length", "Length", 10)]
+    [InlineData("Get-Process | Select-Object -Property ProcessN", "ProcessN", "ProcessName", "ProcessName", 10)]
+    [InlineData("Get-Process | Sort-Obj", "Sort-Obj", "Sort-Object", "Sort-Object", 3)]
+    public async Task IsolatedCompletionUsesTheWholeUnsavedDocument(string text, string prefix, string label, string insertion, int kind)
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        await server.RequestAsync("powershell/setCompletionSession", new { isolated = true });
+        var textDocument = new { uri = "untitled:Completion" };
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { textDocument.uri, version = 1, text, languageId = "powershell" } });
+
+        var line = text.Count(c => c == '\n');
+        var end = text.Length - text.LastIndexOf('\n') - 1;
+        var result = await server.RequestAsync("textDocument/completion",
+            new { textDocument, position = new { line, character = end } });
+        var item = Assert.Single(result.EnumerateArray(), item => item.GetProperty("label").GetString() == label);
+        Assert.Equal(kind, item.GetProperty("kind").GetInt32());
+        Assert.Equal("Isolated PowerShell", item.GetProperty("detail").GetString());
+        var edit = item.GetProperty("textEdit");
+        Assert.Equal(insertion, edit.GetProperty("newText").GetString());
+        Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(Range(line, end - prefix.Length, line, end)),
+            edit.GetProperty("range")), edit.GetRawText());
+        await server.ShutdownAsync();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CappedPowerShellCompletionsAskTheClientToRequery(bool compact)
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync(completionItemDefaults: compact ? ["editRange"] : null);
+        await server.RequestAsync("powershell/setCompletionSession", new { isolated = true });
+        var textDocument = new { uri = Uri };
+        var declarations = string.Join('\n', Enumerable.Range(0, 140).Select(i => $"$PowCandidate{i:D3} = 0"));
+        var text = declarations + "\n$PowCandidate\n$PowCandidate139";
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { textDocument.uri, version = 1, text, languageId = "powershell" } });
+        var result = await server.RequestAsync("textDocument/completion",
+            new { textDocument, position = new { line = 140, character = "$PowCandidate".Length } });
+        Assert.True(result.GetProperty("isIncomplete").GetBoolean());
+        Assert.Equal(compact, result.TryGetProperty("itemDefaults", out _));
+        var items = result.GetProperty("items");
+        Assert.Equal(128, items.GetArrayLength());
+        var first = items[0];
+        Assert.Equal("$" + first.GetProperty("label").GetString(), first.GetProperty("filterText").GetString());
+        Assert.Equal(!compact, first.TryGetProperty("textEdit", out _));
+
+        var narrowed = await server.RequestAsync("textDocument/completion",
+            new { textDocument, position = new { line = 141, character = "$PowCandidate139".Length } });
+        Assert.Equal("PowCandidate139", Assert.Single(narrowed.EnumerateArray()).GetProperty("label").GetString());
+        await server.ShutdownAsync();
     }
 
     [Theory]

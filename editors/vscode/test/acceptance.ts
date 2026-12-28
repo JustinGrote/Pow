@@ -969,6 +969,38 @@ suite("PowerShell in VS Code", () => {
     }
   });
 
+  test("uses isolated completion for document variables and pipeline properties, and triggers on a member dot", async () => {
+    const document = await workspace.openTextDocument({
+      language: "powershell",
+      content: "[string]$PowDocumentVariable = ''\n$PowDocumentV\nGet-Process | Select-Object -Property ProcessN\n$PowDocumentVariable",
+    });
+    const editor = await window.showTextDocument(document);
+    try {
+      for (const [line, label, filterText] of [
+        [1, "PowDocumentVariable", "$PowDocumentVariable"],
+        [2, "ProcessName", undefined],
+      ] as const) {
+        const completion = await commands.executeCommand<CompletionList>(
+          "vscode.executeCompletionItemProvider", document.uri, document.lineAt(line).range.end,
+        );
+        const item = completion.items.find(item => item.label === label && item.detail === "Isolated PowerShell");
+        assert.ok(item, `Missing PowerShell completion for ${label}`);
+        assert.equal(item.filterText, filterText);
+      }
+
+      const end = document.lineAt(3).range.end;
+      editor.selection = new Selection(end, end);
+      await commands.executeCommand("type", { text: "." });
+      assert.equal(document.lineAt(3).text, "$PowDocumentVariable.");
+      await eventually(async () => {
+        await commands.executeCommand("acceptSelectedSuggestion");
+        return /^\$PowDocumentVariable\.\w/.test(document.lineAt(3).text);
+      }, "Typing a member dot did not offer a PowerShell suggestion");
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
   test("uses isolated completion, prioritizes the shared terminal, and falls back while busy", async () => {
     const configuration = workspace.getConfiguration("powershellLsp");
     const previous = configuration.inspect<boolean>("loadTerminalProfiles")?.globalValue;

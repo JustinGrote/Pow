@@ -105,7 +105,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
                     .Select(static kind => kind.ToString().ToLowerInvariant()).ToArray(), []),
                 Range: true, Full: new(Delta: true)),
             DefinitionProvider: true, ReferencesProvider: true, DocumentHighlightProvider: true, HoverProvider: true,
-            SelectionRangeProvider: true, CompletionProvider: new(ResolveProvider: completionDocumentationResolve),
+            SelectionRangeProvider: true, CompletionProvider: new(completionDocumentationResolve, [".", "$", ":", "-", "[", "/", "\\"]),
             CodeActionProvider: codeActionOptions, DocumentLinkProvider: new(),
             SignatureHelpProvider: new(), WorkspaceSymbolProvider: advertiseProgress
                 ? JsonSerializer.SerializeToElement(new WorkspaceSymbolOptions(true), LspJson.Default.WorkspaceSymbolOptions)
@@ -697,22 +697,24 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
             return CompletionResult(local);
 
         var source = mode.Endpoint is null ? "Isolated PowerShell" : "PowerShell session";
-        var matches = reply.Choices.Select(item => new CompletionItem(item.Label, item.Kind, source, new(range, item.Text)))
+        var matches = reply.Choices.Select(item => new CompletionItem(item.Label, item.Kind, source, new(range, item.Text),
+                FilterText: string.Equals(item.Label, item.Text, StringComparison.OrdinalIgnoreCase) ? null : item.Text))
             .Concat(local).DistinctBy(static item => item.TextEdit.NewText, StringComparer.OrdinalIgnoreCase).ToArray();
-        return CompletionResult(matches);
+        return CompletionResult(matches, reply.Choices.Length == CompletionProtocol.MaximumChoices);
     }
 
-    private object CompletionResult(CompletionItem[] items)
+    private object CompletionResult(CompletionItem[] items, bool incomplete = false)
     {
+        object Uncompacted() => incomplete ? new CompletionList<CompletionItem>(true, null, items) : items;
         if (!completionEditRangeDefault || items.Length < 2)
-            return items;
+            return Uncompacted();
 
         var range = items[0].TextEdit.Range;
         var snapshotId = completionDataMerge ? items[0].Data?.SnapshotId : null;
         for (int i = 1; i < items.Length; i++)
         {
             if (items[i].TextEdit.Range != range)
-                return items;
+                return Uncompacted();
             if (snapshotId is not null && items[i].Data?.SnapshotId != snapshotId)
                 snapshotId = null;
         }
@@ -723,9 +725,9 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
             var item = items[i];
             compact[i] = new(item.Label, item.Kind, item.Detail,
                 item.TextEdit.NewText == item.Label ? null : item.TextEdit.NewText,
-                snapshotId is null ? item.Data : item.Data! with { SnapshotId = null });
+                snapshotId is null ? item.Data : item.Data! with { SnapshotId = null }, item.FilterText);
         }
-        return new CompletionList(IsIncomplete: false,
+        return new CompletionList<CompletionListItem>(incomplete,
             new(range, snapshotId is { } id ? new(id) : null), compact,
             snapshotId is null ? null : new(ApplyKind.Merge));
     }

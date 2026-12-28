@@ -33,7 +33,7 @@
         "powershellLsp.enableIsolatedCompletion": {
           "type": "boolean",
           "default": true,
-          "description": "Complete commands and paths using a separate PowerShell process in trusted workspaces when no shared terminal is open."
+          "description": "Use PowerShell's completion API in a separate process in trusted workspaces when no shared terminal is open."
         },
         "powershellLsp.loadTerminalProfiles": {
           "type": "boolean",

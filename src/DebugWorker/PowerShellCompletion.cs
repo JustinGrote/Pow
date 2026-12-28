@@ -29,7 +29,7 @@ public static class PowerShellCompletion
             var completion = CommandCompletion.CompleteInput(request.Text, request.Offset, new Hashtable(), pipeline);
             var choices = completion.CompletionMatches
                 .Where(static item => item.CompletionText.Length is > 0 and <= 2048 && item.ListItemText.Length <= 2048)
-                .Take(128)
+                .Take(CompletionProtocol.MaximumChoices)
                 .Select(static item => new CompletionChoice(item.CompletionText, item.ListItemText, item.ResultType switch
                 {
                     CompletionResultType.Command => 3,
