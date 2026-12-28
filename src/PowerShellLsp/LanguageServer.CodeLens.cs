@@ -26,7 +26,8 @@ internal sealed partial class LanguageServer
                     int count = occurrences.Count();
                     return new CodeLens(document.Range(declaration.Start, declaration.End),
                         new(count == 1 ? "Go to local call" : $"Go to first of {count} local calls", ShowFirstCall,
-                            [new(value.TextDocument.Uri, document.Version, declaration.Name, first.Start)]));
+                            [new(value.TextDocument.Uri, document.Version, declaration.Name, first.Start)],
+                            $"Jump to line {document.LineAt(first.Start) + 1}, where {declaration.Name} is called in this script."));
                 }).ToArray();
         }, cancellationToken);
     }
@@ -35,9 +36,14 @@ internal sealed partial class LanguageServer
     public async Task<object?> ExecuteCommand(ExecuteCommandParams value, CancellationToken cancellationToken)
     {
         EnsureRunning();
+        if (value.Command == ShowCommentHelpDocumentation && commentHelpDocumentation && value.Arguments is null or [])
+        {
+            await ShowCommentHelpDocumentationAsync(cancellationToken);
+            return null;
+        }
         if (!codeLenses || value.Command != ShowFirstCall ||
             value.Arguments is not [{ Uri.Length: > 0, Name.Length: > 0 } target])
-            throw new LocalRpcException("Invalid PowerShell code lens command.") { ErrorCode = -32602 };
+            throw new LocalRpcException("Invalid PowerShell command.") { ErrorCode = -32602 };
 
         var location = await WithAnalysisAsync(new(new(target.Uri)), (document, analysis) =>
         {
@@ -52,7 +58,7 @@ internal sealed partial class LanguageServer
             }
             throw new LocalRpcException("The PowerShell call is no longer available.") { ErrorCode = -32602 };
         }, cancellationToken);
-        if (!(await showDocument(location, cancellationToken)).Success)
+        if (await showDocument(location.Uri, location.Range, false, cancellationToken) is not { Success: true })
             throw new LocalRpcException("The editor could not open the PowerShell call.") { ErrorCode = -32803 };
         return null;
     }

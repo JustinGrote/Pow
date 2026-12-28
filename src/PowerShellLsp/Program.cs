@@ -30,9 +30,9 @@ static async Task<int> RunLspAsync()
     using var rpc = new JsonRpc(new HeaderDelimitedMessageHandler(
         Console.OpenStandardOutput(), Console.OpenStandardInput(), formatter));
     Task<ShowDocumentResult> ShowDocumentAsync(
-        string uri, LspRange? selection, CancellationToken cancellationToken, string? editorSession = null)
+        string uri, LspRange? selection, bool external, CancellationToken cancellationToken, string? editorSession = null)
     {
-        var parameters = new Dictionary<string, object?> { ["uri"] = uri, ["takeFocus"] = true };
+        var parameters = new Dictionary<string, object?> { ["uri"] = uri, [external ? "external" : "takeFocus"] = true };
         if (selection is not null)
             parameters["selection"] = selection;
         if (editorSession is not null)
@@ -40,7 +40,7 @@ static async Task<int> RunLspAsync()
         return rpc.InvokeWithParameterObjectAsync<ShowDocumentResult>("window/showDocument", parameters, null, cancellationToken);
     }
 
-    using var terminalEditor = new TerminalEditorServer((uri, session, token) => ShowDocumentAsync(uri, null, token, session));
+    using var terminalEditor = new TerminalEditorServer((uri, session, token) => ShowDocumentAsync(uri, null, false, token, session));
     var server = new LanguageServer(worker, isolatedCompletion, diagnostics =>
     {
         var parameters = new Dictionary<string, object?>
@@ -53,7 +53,7 @@ static async Task<int> RunLspAsync()
         return rpc.NotifyWithParameterObjectAsync("textDocument/publishDiagnostics", parameters, null);
     }, (token, value) => rpc.NotifyWithParameterObjectAsync("$/progress",
         new Dictionary<string, object?> { ["token"] = token, ["value"] = value }, null),
-        (location, token) => ShowDocumentAsync(location.Uri, location.Range, token), terminalEditor);
+        (uri, selection, external, token) => ShowDocumentAsync(uri, selection, external, token), terminalEditor);
     rpc.AddLocalRpcTarget(RpcTargetMetadata.FromShape<LanguageServer>(), server, null);
     rpc.StartListening();
     var completed = await Task.WhenAny(server.Exited, rpc.Completion);

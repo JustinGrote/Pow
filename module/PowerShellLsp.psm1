@@ -1,7 +1,7 @@
 Set-StrictMode -Version Latest
 
 function Get-PowerShellLspAnalysis {
-    param([Parameter(Mandatory)][AllowEmptyString()][string] $Text, [switch] $SymbolsOnly, [switch] $IncludeOutline)
+    param([Parameter(Mandatory)][AllowEmptyString()][string] $Text, [switch] $SymbolsOnly, [switch] $IncludeOutline, [switch] $IncludeLabels)
 
     $ast = $tokens = $errors = $null
     $deferred = [PowerShellLsp.Debugging.StaticPowerShellParser]::TryParse(
@@ -46,8 +46,13 @@ function Get-PowerShellLspAnalysis {
             [PowerShellLsp.Worker.Fold]::new($block.Extent.StartOffset, $block.Extent.EndOffset)
         }
     })
+    $labelOffsets = $null
+    if ($IncludeLabels) {
+        $labelOffsets = [PowerShellLsp.Debugging.StaticPowerShellSymbols]::GetLabelOffsets($ast, $tokens)
+    }
     $highlights = @(foreach ($token in $tokens) {
         $kind = switch ($token.Kind) {
+            { $null -ne $labelOffsets -and $labelOffsets.Contains($token.Extent.StartOffset) } { 'Label'; break }
             'Comment' { 'Comment'; break }
             { $_ -in 'Variable', 'SplattedVariable' } { 'Variable'; break }
             { $_ -in 'StringLiteral', 'StringExpandable', 'HereStringLiteral', 'HereStringExpandable' } { 'String'; break }

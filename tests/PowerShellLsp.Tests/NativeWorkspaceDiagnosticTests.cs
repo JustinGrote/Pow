@@ -26,8 +26,10 @@ public sealed partial class NativeServerTests
         await server.ShutdownAsync();
     }
 
-    [Fact]
-    public async Task WorkspaceDiagnosticsReportOpenOverlaysAndClosedFilesAndClearObsoleteItems()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WorkspaceDiagnosticsReportOpenOverlaysAndClosedFilesAndClearObsoleteItems(bool markupMessageSupport)
     {
         var workspace = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"workspace-diagnostics-{Guid.NewGuid():N}"));
         try
@@ -50,7 +52,7 @@ public sealed partial class NativeServerTests
             await File.WriteAllTextAsync(openPath, "function Unsaved {\n");
 
             await using var server = new NativeServer();
-            await InitializeWorkspaceDiagnosticsAsync(server, [root, removedRoot]);
+            await InitializeWorkspaceDiagnosticsAsync(server, [root, removedRoot], markupMessageSupport: markupMessageSupport);
             await server.SendAsync("textDocument/didOpen", null,
                 new { textDocument = new { uri = openUri, version = 7, text = "function Unsaved {}\n", languageId = "powershell" } });
 
@@ -58,8 +60,11 @@ public sealed partial class NativeServerTests
             Assert.Equal(new[] { openUri, uri, deferredUri }, reports.Select(item => item.GetProperty("uri").GetString()));
             string openId = AssertReport(reports[0], "full", 7);
             string closedId = AssertReport(reports[1], "full", null, "MissingEndCurlyBrace");
+            Assert.Equal(JsonValueKind.String, reports[1].GetProperty("items")[0].GetProperty("message").ValueKind);
             string deferredId = AssertReport(reports[2], "full", null, "PowerShellLspStaticParseDeferred");
-            Assert.Equal(3, reports[2].GetProperty("items")[0].GetProperty("severity").GetInt32());
+            var deferred = reports[2].GetProperty("items")[0];
+            Assert.Equal(3, deferred.GetProperty("severity").GetInt32());
+            AssertDeferredDiagnosticMessage(deferred, markupMessageSupport);
             Assert.False(File.Exists(marker));
             Assert.Equal(openId, (await server.RequestAsync("textDocument/diagnostic",
                 new { textDocument = new { uri = openUri } })).GetProperty("resultId").GetString());
@@ -135,14 +140,14 @@ public sealed partial class NativeServerTests
     }
 
     private static async Task InitializeWorkspaceDiagnosticsAsync(NativeServer server, DirectoryInfo[] roots,
-        bool document = true, bool workspace = true, bool? optIn = true, bool enabled = true)
+        bool document = true, bool workspace = true, bool? optIn = true, bool enabled = true, bool markupMessageSupport = false)
     {
         object? initializationOptions = optIn is null ? null : new { workspaceDiagnostics = optIn };
         var initialized = await server.RequestAsync("initialize", new
         {
             capabilities = new
             {
-                textDocument = new { diagnostic = document ? new { } : null },
+                textDocument = new { diagnostic = document ? new { markupMessageSupport } : null },
                 workspace = new { diagnostics = workspace ? new { } : null },
             },
             workspaceFolders = roots.Select(root => new { uri = new Uri(root.FullName).AbsoluteUri, name = root.Name }),

@@ -75,6 +75,64 @@ public sealed partial class NativeServerTests
         }
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("keyword")]
+    [InlineData("label")]
+    public async Task SemanticTokensOnlyEmitStaticallyRecognizedLabelsWhenNegotiated(string? advertisedType)
+    {
+        await using var server = new NativeServer();
+        var initialize = await server.RequestAsync("initialize", new
+        {
+            capabilities = new
+            {
+                general = new { positionEncodings = new[] { "utf-8" } },
+                textDocument = new
+                {
+                    diagnostic = new { },
+                    semanticTokens = advertisedType is null ? null : new { tokenTypes = new[] { advertisedType } },
+                },
+            },
+        });
+        await server.SendAsync("initialized", null, new { });
+
+        bool supportsLabels = advertisedType == "label";
+        string[] legacyTypes = ["comment", "keyword", "string", "number", "operator", "variable", "type", "function"];
+        var types = initialize.GetProperty("capabilities").GetProperty("semanticTokensProvider")
+            .GetProperty("legend").GetProperty("tokenTypes").EnumerateArray().Select(static item => item.GetString()).ToArray();
+        Assert.Equal(supportsLabels ? [.. legacyTypes, "label"] : legacyTypes, types);
+
+        const string text = """
+            '😀'; :café while ($true) {
+                :second switch (1) {
+                    1 { break CAFÉ; continue second }
+                }
+                break other
+                break $destination
+                continue 'café'
+                & { continue café }
+                trap { continue café }
+            }
+            ':fake while'; Write-Output :fake
+            # :fake while ($true) {}
+            :notALoop if ($true) {}
+            :incomplete while ($true)
+            """;
+        var textDocument = new { uri = Uri };
+        await server.SendAsync("textDocument/didOpen", null, new { textDocument = new { uri = Uri, version = 1, text } });
+
+        var full = await server.RequestAsync("textDocument/semanticTokens/full", new { textDocument });
+        Assert.Equal(supportsLabels ? [(0, 8, 6), (1, 4, 7), (2, 18, 5), (2, 34, 6)] : [], DecodeTokenPositions(full, 8));
+        Assert.Contains((0, 0, 6), DecodeTokenPositions(full, 2));
+        Assert.Contains((12, 0, 9), DecodeTokenPositions(full, 7));
+        Assert.All(TokenData(full).Chunk(5), token => Assert.InRange(token[3], 0, types.Length - 1));
+
+        var range = await server.RequestAsync("textDocument/semanticTokens/range",
+            new { textDocument, range = Range(0, 9, 0, 14) });
+        Assert.Equal(supportsLabels ? [0, 9, 5, 8, 0] : [], TokenData(range));
+        await server.ShutdownAsync();
+    }
+
     private static async Task InitializePositionEncodingAsync(NativeServer server, string[]? preferences, string expected,
         string? rootUri = null)
     {
@@ -97,16 +155,17 @@ public sealed partial class NativeServerTests
         Assert.Equal(JsonSerializer.Serialize(expected), location.GetProperty("range").GetRawText());
     }
 
-    private static (int Line, int Column, int Width)[] DecodeTokenPositions(JsonElement result)
+    private static (int Line, int Column, int Width)[] DecodeTokenPositions(JsonElement result, int? kind = null)
     {
-        int[] data = result.GetProperty("data").EnumerateArray().Select(static item => item.GetInt32()).ToArray();
+        int[] data = TokenData(result);
         int line = 0, column = 0;
         var tokens = new List<(int, int, int)>();
         for (int i = 0; i < data.Length; i += 5)
         {
             line += data[i];
             column = data[i] == 0 ? column + data[i + 1] : data[i + 1];
-            tokens.Add((line, column, data[i + 2]));
+            if (kind is null || data[i + 3] == kind)
+                tokens.Add((line, column, data[i + 2]));
         }
         return [.. tokens];
     }

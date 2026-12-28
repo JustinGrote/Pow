@@ -218,8 +218,16 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             var lens = Assert.Single(lenses.EnumerateArray());
             var command = lens.GetProperty("command");
             Assert.Equal("Go to first of 2 local calls", command.GetProperty("title").GetString());
+            Assert.Equal("Jump to line 2, where Get-LensValue is called in this script.", command.GetProperty("tooltip").GetString());
             var target = Assert.Single(command.GetProperty("arguments").EnumerateArray());
             Assert.Equal(text.IndexOf("GET-LENSVALUE", StringComparison.Ordinal), target.GetProperty("start").GetInt32());
+            var opened = await server.ExchangeAsync("workspace/executeCommand", command, parameters =>
+            {
+                var expected = JsonSerializer.SerializeToElement(new { uri = Uri, takeFocus = true, selection = Range(1, 26, 1, 39) });
+                Assert.True(JsonElement.DeepEquals(expected, parameters), parameters.GetRawText());
+                return true;
+            });
+            Assert.Equal(JsonValueKind.Null, opened.GetProperty("result").ValueKind);
             await server.SendAsync("textDocument/didChange", null, new
             {
                 textDocument = new { uri = Uri, version = 2 },
@@ -505,11 +513,15 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         await server.ShutdownAsync();
     }
 
-    [Fact]
-    public async Task SignatureHelpHighlightsAnExactNamedParameterOfAUniqueLocalFunction()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SignatureHelpHighlightsExactNamedParametersAndNegotiatesUnmatchedOnes(bool? noActiveParameterSupport)
     {
         await using var server = new NativeServer();
-        await server.InitializeAsync();
+        await server.InitializeAsync(signatureHelp: noActiveParameterSupport is { } support
+            ? new { signatureInformation = new { noActiveParameterSupport = support } } : null);
         var textDocument = new { uri = Uri };
         const string text = "function Get-Example { param([string] $Name, [switch] $Mode) }\n" +
             "get-example -MODE\nget-example -Mo\nfunction Nested { get-example -Mode }\n& $command\nif (";
@@ -519,16 +531,32 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         var help = await server.RequestAsync("textDocument/signatureHelp", new { textDocument, position = new { line = 1, character = 17 } });
         Assert.Equal(0, help.GetProperty("activeSignature").GetInt32());
         Assert.Equal(1, help.GetProperty("activeParameter").GetInt32());
-        var signature = Assert.Single(help.GetProperty("signatures").EnumerateArray());
-        Assert.Equal("Get-Example -Name -Mode", signature.GetProperty("label").GetString());
-        Assert.Equal<string?>(["-Name", "-Mode"], signature.GetProperty("parameters").EnumerateArray()
-            .Select(parameter => parameter.GetProperty("label").GetString()));
-        foreach (var (line, character) in new[] { (2, 15), (3, 34) })
+        CheckSignature(help);
+
+        var unmatched = await server.RequestAsync("textDocument/signatureHelp",
+            new { textDocument, position = new { line = 2, character = 15 } });
+        if (noActiveParameterSupport == true)
         {
-            var unresolved = await server.RequestAsync("textDocument/signatureHelp", new { textDocument, position = new { line, character } });
-            Assert.Equal(JsonValueKind.Null, unresolved.ValueKind);
+            Assert.Equal(JsonValueKind.Null, unmatched.GetProperty("activeParameter").ValueKind);
+            CheckSignature(unmatched);
         }
+        else
+        {
+            Assert.Equal(JsonValueKind.Null, unmatched.ValueKind);
+        }
+
+        var nested = await server.RequestAsync("textDocument/signatureHelp",
+            new { textDocument, position = new { line = 3, character = 34 } });
+        Assert.Equal(JsonValueKind.Null, nested.ValueKind);
         await server.ShutdownAsync();
+
+        static void CheckSignature(JsonElement reply)
+        {
+            var signature = Assert.Single(reply.GetProperty("signatures").EnumerateArray());
+            Assert.Equal("Get-Example -Name -Mode", signature.GetProperty("label").GetString());
+            Assert.Equal<string?>(["-Name", "-Mode"], signature.GetProperty("parameters").EnumerateArray()
+                .Select(parameter => parameter.GetProperty("label").GetString()));
+        }
     }
 
     [Theory]
@@ -783,11 +811,13 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         await server.InitializeAsync(pullDiagnostics: false);
         var textDocument = new { uri = Uri };
         await server.SendAsync("textDocument/didOpen", null,
-            new { textDocument = new { uri = Uri, version = 1, text = "function Broken {", languageId = "powershell" } });
+            new { textDocument = new { uri = Uri, version = 1, text = "using module './sample.psm1'", languageId = "powershell" } });
         var opened = await server.ReadPublishedDiagnosticsAsync();
         Assert.Equal(Uri, opened.GetProperty("uri").GetString());
         Assert.Equal(1, opened.GetProperty("version").GetInt32());
-        Assert.NotEmpty(opened.GetProperty("diagnostics").EnumerateArray());
+        var deferred = Assert.Single(opened.GetProperty("diagnostics").EnumerateArray());
+        Assert.Equal("PowerShellLspStaticParseDeferred", deferred.GetProperty("code").GetString());
+        AssertDeferredDiagnosticMessage(deferred, markup: false);
 
         await server.SendAsync("textDocument/didChange", null, new
         {
@@ -875,7 +905,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
     public async Task ClosingBracketQuickFixIsVersionedAndRequiresSuccessfulReparse()
     {
         await using var server = new NativeServer();
-        await server.InitializeAsync();
+        await server.InitializeAsync(markupMessageSupport: true);
         var textDocument = new { uri = Uri };
         const string text = "$items[0";
 
@@ -889,6 +919,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             new { textDocument = new { uri = Uri, version = 7, text, languageId = "powershell" } });
         var diagnostic = Assert.Single((await DiagnosticsAsync()).EnumerateArray());
         Assert.Equal("MissingEndSquareBracket", diagnostic.GetProperty("code").GetString());
+        Assert.Equal(JsonValueKind.String, diagnostic.GetProperty("message").ValueKind);
         var action = Assert.Single((await QuickFixesAsync(diagnostic)).EnumerateArray());
         Assert.Equal("Insert closing bracket at end of file", action.GetProperty("title").GetString());
         Assert.Equal("quickfix", action.GetProperty("kind").GetString());
@@ -1584,11 +1615,13 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         await server.ShutdownAsync();
     }
 
-    [Fact]
-    public async Task AnalysisFollowsVersionedEditsAndDoesNotExecuteTheBuffer()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(true)]
+    public async Task AnalysisFollowsVersionedEditsAndDoesNotExecuteTheBuffer(bool? markupMessageSupport)
     {
         await using var server = new NativeServer();
-        await server.InitializeAsync();
+        await server.InitializeAsync(markupMessageSupport: markupMessageSupport);
         var directory = Directory.CreateTempSubdirectory("powershell-lsp-");
         var modulePath = Path.Combine(directory.FullName, "Sentinel.psm1");
         var marker = Path.Combine(directory.FullName, "executed.txt");
@@ -1603,6 +1636,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             var deferred = Assert.Single(invalid.GetProperty("items").EnumerateArray());
             Assert.Equal("PowerShellLspStaticParseDeferred", deferred.GetProperty("code").GetString());
             Assert.Equal(3, deferred.GetProperty("severity").GetInt32());
+            AssertDeferredDiagnosticMessage(deferred, markupMessageSupport == true);
             Assert.Equal("full", invalid.GetProperty("kind").GetString());
             string? previousResultId = invalid.GetProperty("resultId").GetString();
             Assert.False(string.IsNullOrEmpty(previousResultId));
@@ -1648,6 +1682,22 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         }
     }
 
+    private static void AssertDeferredDiagnosticMessage(JsonElement diagnostic, bool markup)
+    {
+        var message = diagnostic.GetProperty("message");
+        if (markup)
+        {
+            Assert.Equal("markdown", message.GetProperty("kind").GetString());
+            Assert.Equal("**Static analysis was skipped.** This buffer may contain `using module`, `using assembly`, or a DSC `configuration` directive that PowerShell resolves during parsing.",
+                message.GetProperty("value").GetString());
+        }
+        else
+        {
+            Assert.Equal("Static analysis was skipped: this buffer may contain a module, assembly, or DSC configuration directive that PowerShell resolves during parsing.",
+                message.GetString());
+        }
+    }
+
     private static object Range(int startLine, int startCharacter, int endLine, int endCharacter) =>
         new { start = new { line = startLine, character = startCharacter }, end = new { line = endLine, character = endCharacter } };
 
@@ -1682,7 +1732,8 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
 
         internal async Task InitializeAsync(bool pullDiagnostics = true, string? rootUri = null,
             string[]? workspaceUris = null, object? foldingRange = null, bool? lensNavigation = null, bool inlineCompletion = false,
-            string[]? completionItemDefaults = null, string[]? completionResolveProperties = null, bool? completionApplyKindSupport = null)
+            string[]? completionItemDefaults = null, string[]? completionResolveProperties = null,
+            bool? completionApplyKindSupport = null, bool? markupMessageSupport = null, object? signatureHelp = null)
         {
             object? completionList = completionApplyKindSupport is { } support
                 ? new { itemDefaults = completionItemDefaults, applyKindSupport = support }
@@ -1692,12 +1743,13 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
                 completionList,
                 completionItem = completionResolveProperties is null ? null : new { resolveSupport = new { properties = completionResolveProperties } },
             };
+            object diagnostic = markupMessageSupport is { } markup ? new { markupMessageSupport = markup } : new { };
             object textDocument = pullDiagnostics ? new
             {
-                diagnostic = new { }, codeAction = new { codeActionLiteralSupport = new { } }, rename = new { prepareSupport = true },
+                diagnostic, codeAction = new { codeActionLiteralSupport = new { } }, rename = new { prepareSupport = true },
                 rangeFormatting = new { rangesSupport = true }, foldingRange, codeLens = lensNavigation.HasValue ? new { } : null,
                 inlineCompletion = inlineCompletion ? new { } : null,
-                completion,
+                completion, signatureHelp,
             } :
                 new { publishDiagnostics = new { versionSupport = true } };
             var initialized = await RequestAsync("initialize", new
@@ -1749,10 +1801,21 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             return result;
         }
 
-        internal async Task<JsonElement> ExchangeAsync(string method, object? parameters)
+        internal async Task<JsonElement> ExchangeAsync(string method, object? parameters, Func<JsonElement, bool>? showDocument = null)
         {
             int id = ++sequence;
             await SendAsync(method, id, parameters);
+            if (showDocument is not null)
+            {
+                var request = await ReadAsync();
+                Assert.Equal("window/showDocument", request.GetProperty("method").GetString());
+                await SendFrameAsync(new
+                {
+                    jsonrpc = "2.0",
+                    id = request.GetProperty("id"),
+                    result = new { success = showDocument(request.GetProperty("params")) },
+                });
+            }
             JsonElement response = await ReadAsync();
             Assert.Equal(id, response.GetProperty("id").GetInt32());
             return response;

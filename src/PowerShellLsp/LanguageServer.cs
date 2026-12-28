@@ -7,10 +7,12 @@ using StreamJsonRpc;
 [GenerateShape(IncludeMethods = MethodShapeFlags.PublicInstance)]
 internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCompletionClient isolatedCompletion,
     Func<PublishDiagnosticsParams, Task> publishDiagnostics, Func<JsonElement, WorkDoneProgressValue, Task> sendProgress,
-    Func<Location, CancellationToken, Task<ShowDocumentResult>> showDocument, TerminalEditorServer terminalEditor)
+    Func<string, LspRange?, bool, CancellationToken, Task<ShowDocumentResult>> showDocument, TerminalEditorServer terminalEditor)
 {
     private const int MaxOpenDocuments = 128;
     private const int MaxWorkspaceFolders = 16;
+    private static readonly DiagnosticMessage.Markup StaticParseDeferredMarkup = new(new("markdown",
+        "**Static analysis was skipped.** This buffer may contain `using module`, `using assembly`, or a DSC `configuration` directive that PowerShell resolves during parsing."));
     private readonly TaskCompletionSource<int> exit = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Dictionary<string, TextSnapshot> documents = new(StringComparer.Ordinal);
     private readonly HashSet<string> workspaceFolders = new(WorkspaceSymbolIndex.PathComparer);
@@ -20,10 +22,13 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
     private CompletionMode? completionMode;
     private bool pushDiagnostics;
     private bool includeDiagnosticVersion;
+    private bool markupDiagnosticMessages;
     private RenameOptions? renameOptions;
     private bool multiRangeFormatting;
     private bool onTypeFormatting;
+    private bool noActiveSignatureParameter;
     private bool hierarchicalDocumentSymbols;
+    private bool semanticLabels;
     private bool collapsedFoldingText;
     private int foldingRangeLimit = int.MaxValue;
     private bool canShowDocuments;
@@ -45,26 +50,38 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
             throw new LocalRpcException("Server has already initialized.") { ErrorCode = -32600 };
 
         positionEncoding = PositionEncodings.Select(value.Capabilities.General?.PositionEncodings);
-        pushDiagnostics = value.Capabilities.TextDocument?.Diagnostic is null;
+        var diagnostic = value.Capabilities.TextDocument?.Diagnostic;
+        pushDiagnostics = diagnostic is null;
+        markupDiagnosticMessages = diagnostic?.MarkupMessageSupport == true;
         if (!pushDiagnostics && value.Capabilities.Workspace?.Diagnostics is not null &&
             value.InitializationOptions.ValueKind == JsonValueKind.Object &&
             value.InitializationOptions.TryGetProperty("workspaceDiagnostics", out var optIn) &&
             optIn.ValueKind == JsonValueKind.True)
             workspaceDiagnosticState = new();
         includeDiagnosticVersion = value.Capabilities.TextDocument?.PublishDiagnostics?.VersionSupport == true;
+        canShowDocuments = value.Capabilities.Window?.ShowDocument?.Support == true;
+        codeLenses = value.Capabilities.TextDocument?.CodeLens is not null && canShowDocuments;
         bool versionedEdits = value.Capabilities.Workspace?.WorkspaceEdit?.DocumentChanges == true;
         var codeActionOptions = InitializeCodeActions(value.Capabilities, versionedEdits);
+        string[] commands = (codeLenses, commentHelpDocumentation) switch
+        {
+            (true, true) => [ShowFirstCall, ShowCommentHelpDocumentation],
+            (true, false) => [ShowFirstCall],
+            (false, true) => [ShowCommentHelpDocumentation],
+            _ => [],
+        };
         renameOptions = value.Capabilities.TextDocument?.Rename is { } rename && versionedEdits
             ? new(rename.PrepareSupport) : null;
         multiRangeFormatting = value.Capabilities.TextDocument?.RangeFormatting?.RangesSupport == true;
         onTypeFormatting = value.Capabilities.TextDocument?.OnTypeFormatting is not null;
+        noActiveSignatureParameter =
+            value.Capabilities.TextDocument?.SignatureHelp?.SignatureInformation?.NoActiveParameterSupport == true;
         hierarchicalDocumentSymbols = value.Capabilities.TextDocument?.DocumentSymbol?.HierarchicalDocumentSymbolSupport == true;
+        semanticLabels = value.Capabilities.TextDocument?.SemanticTokens?.TokenTypes?.Contains("label", StringComparer.Ordinal) == true;
         var folding = value.Capabilities.TextDocument?.FoldingRange;
         collapsedFoldingText = folding?.FoldingRange?.CollapsedText == true;
         if (folding?.RangeLimit is { } limit)
             foldingRangeLimit = (int)Math.Min(limit, (uint)int.MaxValue);
-        canShowDocuments = value.Capabilities.Window?.ShowDocument?.Support == true;
-        codeLenses = value.Capabilities.TextDocument?.CodeLens is not null && canShowDocuments;
         inlineCompletions = value.Capabilities.TextDocument?.InlineCompletion is not null;
         inlineValues = value.Capabilities.TextDocument?.InlineValue is not null;
         var completion = value.Capabilities.TextDocument?.Completion;
@@ -84,7 +101,8 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
         }
         return new(new(PositionEncodings.Name(positionEncoding), 2, true, true,
             pushDiagnostics ? null : new(false, workspaceDiagnosticState is not null, advertiseProgress ? true : null),
-            new(new(Enum.GetNames<HighlightKind>().Select(static kind => kind.ToLowerInvariant()).ToArray(), []),
+            new(new(Enum.GetValues<HighlightKind>().Where(kind => semanticLabels || kind != HighlightKind.Label)
+                    .Select(static kind => kind.ToString().ToLowerInvariant()).ToArray(), []),
                 Range: true, Full: new(Delta: true)),
             DefinitionProvider: true, ReferencesProvider: true, DocumentHighlightProvider: true, HoverProvider: true,
             SelectionRangeProvider: true, CompletionProvider: new(ResolveProvider: completionDocumentationResolve),
@@ -98,7 +116,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
             TypeDefinitionProvider: true, ImplementationProvider: true, TypeHierarchyProvider: true, InlayHintProvider: true,
             DeclarationProvider: true, CallHierarchyProvider: true,
             CodeLensProvider: codeLenses ? new() : null,
-            ExecuteCommandProvider: codeLenses ? new([ShowFirstCall]) : null,
+            ExecuteCommandProvider: commands.Length > 0 ? new(commands) : null,
             InlineCompletionProvider: inlineCompletions ? true : null,
             InlineValueProvider: inlineValues ? true : null),
             new("PowerShell LSP"));
@@ -209,12 +227,13 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
             return report.ResultId == value.PreviousResultId ? new("unchanged", report.ResultId, null) : report;
         }, cancellationToken, value.WorkDoneToken);
 
-    private static DiagnosticReport GetDocumentDiagnosticReport(TextSnapshot document, AnalysisResponse result) =>
-        document.Diagnostics ??= new("full", Guid.NewGuid().ToString("N"), GetDiagnostics(document, result));
+    private DiagnosticReport GetDocumentDiagnosticReport(TextSnapshot document, AnalysisResponse result) =>
+        document.Diagnostics ??= new("full", Guid.NewGuid().ToString("N"), GetDiagnostics(document, result, markupDiagnosticMessages));
 
-    private static Diagnostic[] GetDiagnostics(TextSnapshot document, AnalysisResponse result) =>
+    private static Diagnostic[] GetDiagnostics(TextSnapshot document, AnalysisResponse result, bool markupMessages) =>
         result.Diagnostics.Select(d => d.Code == AnalysisProtocol.StaticParseDeferredCode
-            ? new Diagnostic(document.Range(d.Start, d.End), d.Code, d.Message, Severity: 3, Source: "PowerShell LSP")
+            ? new Diagnostic(document.Range(d.Start, d.End), d.Code, markupMessages ? StaticParseDeferredMarkup : d.Message,
+                Severity: 3, Source: "PowerShell LSP")
             : new Diagnostic(document.Range(d.Start, d.End), d.Code, d.Message)).ToArray();
 
     private async ValueTask<WorkDoneProgress> BeginWorkDoneProgressAsync(JsonElement token, string title)
@@ -266,7 +285,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
                 analysis = Analyze(snapshot, obsolete);
             }
 
-            var diagnostics = GetDiagnostics(snapshot, await analysis.WaitAsync(obsolete));
+            var diagnostics = GetDiagnostics(snapshot, await analysis.WaitAsync(obsolete), markupMessages: false);
             Task sending;
             lock (documents)
             {
@@ -611,11 +630,13 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
                     return null;
                 int active = positional?.ParameterIndex ??
                     Array.FindIndex(parameters, name => StringComparer.OrdinalIgnoreCase.Equals(name, named?.Name));
-                if ((uint)active >= (uint)parameters.Length)
+                bool hasActiveParameter = (uint)active < (uint)parameters.Length;
+                if (!hasActiveParameter && (named is null || !noActiveSignatureParameter))
                     return null;
 
                 var labels = parameters.Select(static name => new SignatureParameter($"-{name}")).ToArray();
-                return new([new($"{declaration.Name} {string.Join(' ', labels.Select(static p => p.Label))}", labels)], active);
+                return new([new(string.Join(' ', labels.Select(static p => p.Label).Prepend(declaration.Name)), labels)],
+                    hasActiveParameter ? active : null);
             }
             return null;
         }, cancellationToken);
@@ -1038,7 +1059,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
         if (snapshot.Analysis is null or { IsFaulted: true } or { IsCanceled: true })
             snapshot.Analysis = worker.ExchangeAsync(
                 (stream, token) => AnalysisProtocol.SendRequestAsync(stream, snapshot.Text, token,
-                    includeOutline: hierarchicalDocumentSymbols),
+                    includeOutline: hierarchicalDocumentSymbols, includeLabels: semanticLabels),
                 AnalysisProtocol.ReceiveResponseAsync, obsolete);
         return snapshot.Analysis;
     }

@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CodeActionKind, commands, debug, DiagnosticSeverity, DocumentHighlightKind, extensions, FoldingRangeKind, FunctionBreakpoint, languages, Location, Position, Range, Selection, SourceBreakpoint, SymbolKind, Uri, window, workspace, WorkspaceEdit } from "vscode";
-import type { CallHierarchyIncomingCall, CallHierarchyItem, CallHierarchyOutgoingCall, CodeAction, CodeLens, CompletionList, DebugSession, DocumentHighlight, DocumentLink, DocumentSymbol, FoldingRange, InlineValue, InlayHint, SignatureHelp, SymbolInformation, Terminal, TextEdit, TypeHierarchyItem } from "vscode";
+import type { CallHierarchyIncomingCall, CallHierarchyItem, CallHierarchyOutgoingCall, CodeAction, CodeLens, CompletionList, DebugSession, DocumentHighlight, DocumentLink, DocumentSymbol, FoldingRange, InlineValue, InlayHint, SemanticTokens, SemanticTokensLegend, SignatureHelp, SymbolInformation, Terminal, TextEdit, TypeHierarchyItem } from "vscode";
 import { matchesOpenDocumentVersions } from "../src/fileRename.js";
 import { diagnosticsWhen } from "./diagnostics.js";
 import { eventually } from "./eventually.js";
@@ -138,6 +138,27 @@ suite("PowerShell in VS Code", () => {
       const symbols = await commands.executeCommand<DocumentSymbol[]>("vscode.executeDocumentSymbolProvider", document.uri);
       assert.deepEqual(symbols.map(symbol => symbol.name), ["Get-Sample"]);
       assert.ok((await completion(1))?.items.some(item => item.label === "Write-Output" && item.detail === "Isolated PowerShell"));
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
+  test("provides semantic highlighting for PowerShell statement labels", async () => {
+    const document = await workspace.openTextDocument({
+      language: "powershell", content: ":outer while ($true) { break outer }\n",
+    });
+    await window.showTextDocument(document);
+    try {
+      const legend = await commands.executeCommand<SemanticTokensLegend | undefined>(
+        "vscode.provideDocumentSemanticTokensLegend", document.uri,
+      );
+      const label = legend?.tokenTypes.indexOf("label") ?? -1;
+      assert.ok(label >= 0, "The semantic token legend did not include label");
+      const tokens = await commands.executeCommand<SemanticTokens | undefined>(
+        "vscode.provideDocumentSemanticTokens", document.uri,
+      );
+      assert.ok(tokens?.data.some((value, index) => index % 5 === 3 && value === label),
+        "The editor did not receive any label tokens");
     } finally {
       await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
     }
@@ -295,6 +316,7 @@ suite("PowerShell in VS Code", () => {
       assert.equal(lens?.range.start.line, 0);
       const command = lens?.command;
       assert.equal(command?.title, "Go to first of 2 local calls");
+      assert.ok(command.tooltip && command.tooltip !== command.title);
       await commands.executeCommand(command.command, ...(command.arguments ?? []));
       const start = new Position(1, document.lineAt(1).text.indexOf("GET-LENSVALUE"));
       assert.ok(editor.selection.isEqual(new Range(start, start.translate(0, "GET-LENSVALUE".length))));
@@ -353,7 +375,7 @@ suite("PowerShell in VS Code", () => {
   });
 
   test("shows signature help for named and simple positional arguments", async () => {
-    const text = "function Get-Example($Name, $Mode) {}\nGet-Example -Mode\nGet-Example 'first' 42\nGet-Example $value 42";
+    const text = "function Get-Example($Name, $Mode) {}\nGet-Example -Mode\nGet-Example 'first' 42\nGet-Example $value 42\nGet-Example -Unknown";
     const document = await workspace.openTextDocument({ language: "powershell", content: text });
     await window.showTextDocument(document);
     try {
@@ -366,6 +388,9 @@ suite("PowerShell in VS Code", () => {
         assert.equal(help.activeParameter, active);
       }
       assert.ok(!(await signatureAt(3, 19)));
+      const unmatched = await signatureAt(4, 20);
+      assert.equal(unmatched?.signatures[0].label, "Get-Example -Name -Mode");
+      assert.equal(unmatched.activeParameter, -1);
     } finally {
       await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
     }

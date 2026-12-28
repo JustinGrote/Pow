@@ -5,14 +5,34 @@ internal sealed partial class LanguageServer
 {
     private const string QuickFixKind = "quickfix";
     private const string AddHelpKind = "refactor.rewrite";
+    private const string ShowCommentHelpDocumentation = "powershellLsp.showCommentBasedHelpDocumentation";
     private bool codeActions;
+    private bool commentHelpDocumentation;
     private bool snippetEdits;
 
     private CodeActionOptions? InitializeCodeActions(ClientCapabilities capabilities, bool versionedEdits)
     {
-        codeActions = capabilities.TextDocument?.CodeAction?.CodeActionLiteralSupport is not null && versionedEdits;
+        var actions = capabilities.TextDocument?.CodeAction;
+        codeActions = actions?.CodeActionLiteralSupport is not null && versionedEdits;
+        commentHelpDocumentation = codeActions && actions?.DocumentationSupport == true && canShowDocuments;
         snippetEdits = codeActions && capabilities.Workspace?.WorkspaceEdit?.SnippetEditSupport == true;
-        return codeActions ? new([QuickFixKind, AddHelpKind]) : null;
+        return codeActions ? new([QuickFixKind, AddHelpKind], commentHelpDocumentation
+            ? [new(AddHelpKind, new("Learn about comment-based help", ShowCommentHelpDocumentation))] : null) : null;
+    }
+
+    private async Task ShowCommentHelpDocumentationAsync(CancellationToken cancellationToken)
+    {
+        const string uri = "https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_comment_based_help";
+        try
+        {
+            if (await showDocument(uri, null, true, cancellationToken) is { Success: true })
+                return;
+        }
+        catch (RemoteRpcException)
+        {
+            // Report a rejected request the same way as an unsuccessful result.
+        }
+        throw new LocalRpcException("The editor could not open the PowerShell comment-based help documentation.") { ErrorCode = -32803 };
     }
 
     [JsonRpcMethod("textDocument/codeAction", UseSingleObjectParameterDeserialization = true)]

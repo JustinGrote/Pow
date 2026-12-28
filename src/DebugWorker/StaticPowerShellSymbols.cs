@@ -12,6 +12,53 @@ public static class StaticPowerShellSymbols
                 function.Extent.StartOffset, function.Extent.EndOffset, function.Name))
             .ToArray();
 
+    public static HashSet<int>? GetLabelOffsets(ScriptBlockAst ast, Token[] tokens)
+    {
+        if (!tokens.Any(static token => token.Kind == TokenKind.Label))
+            return null;
+
+        var offsets = new HashSet<int>();
+        foreach (var node in ast.FindAll(static node =>
+            node is LabeledStatementAst { Label.Length: > 0 } or BreakStatementAst or ContinueStatementAst,
+            searchNestedScriptBlocks: true))
+        {
+            if (node is LabeledStatementAst statement)
+            {
+                int start = statement.Extent.StartOffset;
+                AddToken(TokenKind.Label, start, start + statement.Label.Length + 1);
+                continue;
+            }
+
+            var target = node is BreakStatementAst @break ? @break.Label : ((ContinueStatementAst)node).Label;
+            if (target is not StringConstantExpressionAst { StringConstantType: StringConstantType.BareWord } reference)
+                continue;
+
+            // shortcut: limit references to bare words in lexically enclosing bodies; runtime scope requires execution.
+            Ast child = node;
+            for (Ast? parent = node.Parent; parent is not (null or ScriptBlockAst or TrapStatementAst); parent = parent.Parent)
+            {
+                if (parent is LabeledStatementAst labeled &&
+                    string.Equals(labeled.Label, reference.Value, StringComparison.OrdinalIgnoreCase) &&
+                    (parent is LoopStatementAst loop && child == loop.Body ||
+                     parent is SwitchStatementAst && child is StatementBlockAst))
+                {
+                    AddToken(TokenKind.Identifier, reference.Extent.StartOffset, reference.Extent.EndOffset);
+                    break;
+                }
+                child = parent;
+            }
+        }
+        return offsets;
+
+        void AddToken(TokenKind kind, int start, int end)
+        {
+            int index = FirstTokenAtOrAfter(tokens, start);
+            if (index < tokens.Length && tokens[index] is { Kind: var actual, Extent: var extent } &&
+                actual == kind && extent.StartOffset == start && extent.EndOffset == end)
+                offsets.Add(start);
+        }
+    }
+
     public static ParameterVariableUse[]? GetParameterVariableUses(ScriptBlockAst root, string text, FunctionOccurrence[] occurrences)
     {
         Dictionary<string, FunctionOccurrence>? declarations = null;

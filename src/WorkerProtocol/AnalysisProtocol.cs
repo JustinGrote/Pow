@@ -6,7 +6,7 @@ namespace PowerShellLsp.Worker;
 
 [GenerateShape]
 public sealed partial record AnalysisRequest(int Version, string Text, bool SymbolsOnly = false, FormatOptions? Formatting = null,
-    bool IncludeOutline = false);
+    bool IncludeOutline = false, bool IncludeLabels = false);
 
 [GenerateShape]
 public sealed partial record FormatResponse(int Version, FormatEdit[] Edits, string? Error = null);
@@ -54,11 +54,12 @@ public enum HighlightKind
     Variable,
     Type,
     Function,
+    Label,
 }
 
 public static class AnalysisProtocol
 {
-    public const int Version = 17;
+    public const int Version = 18;
     public const string StaticParseDeferredCode = "PowerShellLspStaticParseDeferred";
     public const int MaximumTextLength = 1_000_000;
     public const int MaximumFormatEdits = 4096;
@@ -67,10 +68,10 @@ public static class AnalysisProtocol
     private static readonly MessagePackSerializer Serializer = new();
 
     public static async Task SendRequestAsync(Stream stream, string text, CancellationToken cancellationToken,
-        bool symbolsOnly = false, bool includeOutline = false)
+        bool symbolsOnly = false, bool includeOutline = false, bool includeLabels = false)
     {
         await WriteFrameAsync(stream, Serializer.Serialize(new AnalysisRequest(Version, text, symbolsOnly,
-            IncludeOutline: includeOutline)), cancellationToken);
+            IncludeOutline: includeOutline, IncludeLabels: includeLabels)), cancellationToken);
     }
 
     public static async Task<AnalysisResponse> ReceiveResponseAsync(Stream stream, CancellationToken cancellationToken)
@@ -111,6 +112,8 @@ public static class AnalysisProtocol
             throw new InvalidDataException("Invalid PowerShell analysis request.");
         if (request.IncludeOutline && (request.SymbolsOnly || request.Formatting is not null))
             throw new InvalidDataException("Invalid PowerShell outline request.");
+        if (request.IncludeLabels && (request.SymbolsOnly || request.Formatting is not null))
+            throw new InvalidDataException("Invalid PowerShell label request.");
         if (request.Formatting is { } formatting &&
             (request.SymbolsOnly || formatting.TabSize is < 1 or > 16 || formatting.Ranges is { Length: > 64 } ||
              formatting.OnType && (formatting.Ranges is not [{ First: >= 0 } line] || line.First != line.Last)))

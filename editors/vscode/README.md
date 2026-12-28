@@ -2,7 +2,7 @@
 
 Open a `.ps1`, `.psm1`, or `.psd1` file to start the language server. Opening other languages does not start it. Use PowerShell 7.4 or newer with `pwsh` on the extension host's `PATH`. If the official PowerShell extension is enabled, disable one extension in the workspace so only one language server runs.
 
-The extension provides syntax diagnostics, function outlines, folding, expand selection, semantic highlighting, and navigation and completion for simple calls to functions in the same unsaved or saved document.
+The extension provides syntax diagnostics, function outlines, folding, expand selection, semantic highlighting (including statement labels, when supported by the theme), and navigation and completion for simple calls to functions in the same unsaved or saved document.
 
 Use the folding controls to collapse a multiline `<# ... #>` comment, including comment-based help. The opening and closing lines must not contain code next to the comment.
 
@@ -14,7 +14,7 @@ When you rename or move one `.ps1` file inside the workspace from VS Code, match
 
 If a buffer may contain `using module`, `using assembly`, or a DSC `configuration`, the Problems view explains why parsing was skipped. Static features, indexing, formatting, and live completion are unavailable for that buffer. Matching words in comments or strings can also trigger the check. It applies even in trusted workspaces.
 
-For a call to a uniquely named function declared at script level in the same file, place the cursor on a named argument such as `-Name` and run **Trigger Parameter Hints**. It shows the declared parameters and highlights the one you selected. The same command works inside simple positional literals such as `'apple'` and `42` in `Show-Pair 'apple' 42`. It does not guess bindings for positional expressions, advanced signatures, aliases, or abbreviations.
+For a call to a uniquely named function declared at script level in the same file, place the cursor on a named argument such as `-Name` and run **Trigger Parameter Hints**. It shows the declared parameters and highlights the one you selected. An unmatched named argument can show the signature without highlighting a parameter. The same command works inside simple positional literals such as `'apple'` and `42` in `Show-Pair 'apple' 42`. It does not guess bindings for positional expressions, advanced signatures, aliases, or abbreviations.
 
 Hover over a full named argument such as `-Name` to see the local function and parameter names, or use **Go to Definition** to jump to `$Name` in the declaration. Matching is case-insensitive and excludes the colon and value. Both features work in Restricted Mode.
 
@@ -32,7 +32,7 @@ Use **Format Document** or **Format Selection** to normalize indentation inside 
 
 On a lone missing delimiter diagnostic, use **Quick Fix** to insert a closing brace, parenthesis, or index bracket at the end of the file. The server checks that the edit clears the error; review the placement before keeping it.
 
-On the declaration name of a unique script-level function, choose **Refactor → Add comment-based help**. Fill in the synopsis and description, pressing **Tab** to move between the fields. The action is not offered when existing comments or the declaration's placement make the edit uncertain.
+On the declaration name of a unique script-level function, choose **Refactor → Add comment-based help**. Fill in the synopsis and description, pressing **Tab** to move between the fields. The refactoring also offers a link to the PowerShell comment-based help guide. The action is not offered when existing comments or the declaration's placement make the edit uncertain.
 
 With inline suggestions enabled, type a unique prefix of a function defined in the current script at a command position. Accept the inline text with **Tab**. These suggestions use the current buffer, not the live PowerShell session.
 

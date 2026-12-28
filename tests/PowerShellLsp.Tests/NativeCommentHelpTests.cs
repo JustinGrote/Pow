@@ -2,6 +2,82 @@ using System.Text.Json;
 
 public sealed partial class NativeServerTests
 {
+    private const string CommentHelpDocumentationCommand = "powershellLsp.showCommentBasedHelpDocumentation";
+
+    [Theory]
+    [InlineData(null, true, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, null, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    public async Task CommentHelpDocumentationRequiresClientSupportAndEditorNavigation(
+        bool? documentationSupport, bool? showDocument, bool codeLens)
+    {
+        await using var server = new NativeServer(pwshPath: "no-such-powershell-executable");
+        var capabilities = await InitializeHelpActionsAsync(server, literalSupport: true, documentChanges: true,
+            documentationSupport, showDocument, codeLens);
+        bool hasDocumentation = documentationSupport == true && showDocument == true;
+        Assert.Equal(hasDocumentation, capabilities.GetProperty("codeActionProvider").TryGetProperty("documentation", out _));
+        List<string> expectedCommands = [];
+        if (codeLens && showDocument == true)
+            expectedCommands.Add("powershellLsp.showFirstCall");
+        if (hasDocumentation)
+            expectedCommands.Add(CommentHelpDocumentationCommand);
+        Assert.Equal(expectedCommands.Count > 0, capabilities.TryGetProperty("executeCommandProvider", out var commands));
+        if (expectedCommands.Count > 0)
+            Assert.Equal(expectedCommands, commands.GetProperty("commands").EnumerateArray().Select(static command => command.GetString()));
+        if (!hasDocumentation)
+        {
+            var disabled = await server.ExchangeAsync("workspace/executeCommand", new { command = CommentHelpDocumentationCommand });
+            Assert.Equal(-32602, disabled.GetProperty("error").GetProperty("code").GetInt32());
+        }
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task CommentHelpDocumentationCommandOpensOnlyTheFixedMicrosoftLearnPage()
+    {
+        await using var server = new NativeServer(pwshPath: "no-such-powershell-executable");
+        var capabilities = await InitializeHelpActionsAsync(server, literalSupport: true, documentChanges: true,
+            documentationSupport: true, showDocument: true);
+        var provider = capabilities.GetProperty("codeActionProvider");
+        var documentation = Assert.Single(provider.GetProperty("documentation").EnumerateArray());
+        Assert.Equal("refactor.rewrite", documentation.GetProperty("kind").GetString());
+        var command = documentation.GetProperty("command");
+        Assert.Equal("Learn about comment-based help", command.GetProperty("title").GetString());
+        Assert.Equal(CommentHelpDocumentationCommand, command.GetProperty("command").GetString());
+        Assert.False(command.TryGetProperty("arguments", out _));
+        Assert.False(capabilities.TryGetProperty("codeLensProvider", out _));
+        Assert.Equal(CommentHelpDocumentationCommand, Assert.Single(capabilities.GetProperty("executeCommandProvider")
+            .GetProperty("commands").EnumerateArray()).GetString());
+
+        var invalid = await server.ExchangeAsync("workspace/executeCommand", new
+        {
+            command = CommentHelpDocumentationCommand,
+            arguments = new[] { new { uri = "https://example.invalid", version = 1, name = "Get-Target", start = 10 } },
+        });
+        Assert.Equal(-32602, invalid.GetProperty("error").GetProperty("code").GetInt32());
+
+        bool CheckDocument(JsonElement parameters, bool success)
+        {
+            var expected = JsonSerializer.SerializeToElement(new
+            {
+                uri = "https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_comment_based_help",
+                external = true,
+            });
+            Assert.True(JsonElement.DeepEquals(expected, parameters), parameters.GetRawText());
+            return success;
+        }
+
+        var opened = await server.ExchangeAsync("workspace/executeCommand", command, parameters => CheckDocument(parameters, true));
+        Assert.Equal(JsonValueKind.Null, opened.GetProperty("result").ValueKind);
+        var declined = await server.ExchangeAsync("workspace/executeCommand",
+            new { command = CommentHelpDocumentationCommand, arguments = Array.Empty<object>() },
+            parameters => CheckDocument(parameters, false));
+        Assert.Equal(-32803, declined.GetProperty("error").GetProperty("code").GetInt32());
+        await server.ShutdownAsync();
+    }
+
     [Fact]
     public async Task CommentHelpIsAnExactVersionedSnippetForTheSelectedDeclaration()
     {
@@ -91,8 +167,10 @@ public sealed partial class NativeServerTests
     public async Task CommentHelpRequiresLiteralActionsAndVersionedEdits(bool literalSupport, bool documentChanges)
     {
         await using var server = new NativeServer(pwshPath: "no-such-powershell-executable");
-        var capabilities = await InitializeHelpActionsAsync(server, literalSupport, documentChanges);
+        var capabilities = await InitializeHelpActionsAsync(server, literalSupport, documentChanges,
+            documentationSupport: true, showDocument: true);
         Assert.False(capabilities.TryGetProperty("codeActionProvider", out _));
+        Assert.False(capabilities.TryGetProperty("executeCommandProvider", out _));
         await server.SendAsync("textDocument/didOpen", null,
             new { textDocument = new { uri = Uri, version = 1, text = "function Get-Target {}" } });
         Assert.Empty((await RequestHelpActionsAsync(server, Range(0, 10, 0, 10), "refactor")).EnumerateArray());
@@ -153,8 +231,14 @@ public sealed partial class NativeServerTests
         await server.ShutdownAsync();
     }
 
-    private static async Task<JsonElement> InitializeHelpActionsAsync(NativeServer server, bool literalSupport, bool documentChanges)
+    private static async Task<JsonElement> InitializeHelpActionsAsync(NativeServer server, bool literalSupport,
+        bool documentChanges, bool? documentationSupport = null, bool? showDocument = null, bool codeLens = false)
     {
+        var codeAction = new Dictionary<string, object>();
+        if (literalSupport)
+            codeAction["codeActionLiteralSupport"] = new { };
+        if (documentationSupport.HasValue)
+            codeAction["documentationSupport"] = documentationSupport.Value;
         var initialized = await server.RequestAsync("initialize", new
         {
             capabilities = new
@@ -162,9 +246,11 @@ public sealed partial class NativeServerTests
                 textDocument = new
                 {
                     diagnostic = new { },
-                    codeAction = literalSupport ? new { codeActionLiteralSupport = new { } } : null,
+                    codeAction,
+                    codeLens = codeLens ? new { } : null,
                 },
                 workspace = new { workspaceEdit = new { documentChanges, snippetEditSupport = true } },
+                window = showDocument.HasValue ? new { showDocument = new { support = showDocument.Value } } : null,
             },
         });
         await server.SendAsync("initialized", null, new { });

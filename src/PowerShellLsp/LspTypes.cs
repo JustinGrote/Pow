@@ -13,11 +13,15 @@ internal sealed record DocumentClientCapabilities(DiagnosticClientCapabilities? 
     RenameClientCapabilities? Rename, RangeFormattingOptions? RangeFormatting, FoldingRangeClientCapabilities? FoldingRange,
     CodeLensClientCapabilities? CodeLens, InlineCompletionClientCapabilities? InlineCompletion,
     CompletionClientCapabilities? Completion, OnTypeFormattingClientCapabilities? OnTypeFormatting,
-    DocumentSymbolClientCapabilities? DocumentSymbol, InlineValueClientCapabilities? InlineValue);
+    DocumentSymbolClientCapabilities? DocumentSymbol, InlineValueClientCapabilities? InlineValue,
+    SemanticTokenClientCapabilities? SemanticTokens, SignatureHelpClientCapabilities? SignatureHelp);
+internal sealed record SemanticTokenClientCapabilities(string[]? TokenTypes);
+internal sealed record SignatureHelpClientCapabilities(ClientSignatureInformationOptions? SignatureInformation);
+internal sealed record ClientSignatureInformationOptions(bool NoActiveParameterSupport);
 internal sealed record DocumentSymbolClientCapabilities(bool HierarchicalDocumentSymbolSupport);
-internal sealed record DiagnosticClientCapabilities;
+internal sealed record DiagnosticClientCapabilities(bool MarkupMessageSupport);
 internal sealed record PublishDiagnosticClientCapabilities(bool VersionSupport);
-internal sealed record CodeActionClientCapabilities(CodeActionLiteralSupport? CodeActionLiteralSupport);
+internal sealed record CodeActionClientCapabilities(CodeActionLiteralSupport? CodeActionLiteralSupport, bool DocumentationSupport);
 internal sealed record CodeActionLiteralSupport;
 internal sealed record RenameClientCapabilities(bool PrepareSupport);
 internal sealed record FoldingRangeClientCapabilities(uint? RangeLimit, FoldingRangeProperties? FoldingRange);
@@ -102,7 +106,43 @@ internal sealed record OnTypeFormattingParams(TextDocumentIdentifier TextDocumen
 internal sealed record TextDocumentChange(LspRange? Range, string Text);
 internal sealed record Position(int Line, int Character);
 internal sealed record LspRange(Position Start, Position End);
-internal sealed record Diagnostic(LspRange Range, string Code, string Message, int Severity = 1, string Source = "PowerShell");
+internal sealed record Diagnostic(LspRange Range, string Code, DiagnosticMessage Message, int Severity = 1, string Source = "PowerShell");
+[JsonConverter(typeof(DiagnosticMessageConverter))]
+internal abstract record DiagnosticMessage
+{
+    internal sealed record Plain(string Text) : DiagnosticMessage;
+    internal sealed record Markup(MarkupContent Content) : DiagnosticMessage;
+
+    public static implicit operator DiagnosticMessage(string text) => new Plain(text);
+}
+
+internal sealed class DiagnosticMessageConverter : JsonConverter<DiagnosticMessage>
+{
+    public override DiagnosticMessage Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        reader.TokenType switch
+        {
+            JsonTokenType.String => reader.GetString()!,
+            JsonTokenType.StartObject => new DiagnosticMessage.Markup(
+                JsonSerializer.Deserialize(ref reader, LspJson.Default.MarkupContent)!),
+            _ => throw new JsonException("Expected a diagnostic message string or markup content."),
+        };
+
+    public override void Write(Utf8JsonWriter writer, DiagnosticMessage value, JsonSerializerOptions options)
+    {
+        switch (value)
+        {
+            case DiagnosticMessage.Plain plain:
+                writer.WriteStringValue(plain.Text);
+                break;
+            case DiagnosticMessage.Markup markup:
+                JsonSerializer.Serialize(writer, markup.Content, LspJson.Default.MarkupContent);
+                break;
+            default:
+                throw new JsonException("Unsupported diagnostic message.");
+        }
+    }
+}
+
 internal sealed record DocumentDiagnosticParams(TextDocumentIdentifier TextDocument, string? PreviousResultId, JsonElement WorkDoneToken);
 internal sealed record DiagnosticReport(string Kind, string ResultId,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Diagnostic[]? Items);
@@ -129,8 +169,10 @@ internal sealed record IncomingCall(HierarchyItem From, LspRange[] FromRanges);
 internal sealed record OutgoingCall(HierarchyItem To, LspRange[] FromRanges);
 internal sealed record CodeLensOptions(bool ResolveProvider = false);
 internal sealed record ExecuteCommandOptions(string[] Commands);
-internal sealed record CodeLens(LspRange Range, CodeLensCommand Command);
-internal sealed record CodeLensCommand(string Title, string Command, CallLensTarget[] Arguments);
+internal sealed record CodeLens(LspRange Range, LspCommand Command);
+internal sealed record LspCommand(string Title, string Command,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CallLensTarget[]? Arguments = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Tooltip = null);
 internal sealed record CallLensTarget(string Uri, int Version, string Name, int Start);
 internal sealed record ExecuteCommandParams(string Command, CallLensTarget[]? Arguments);
 internal sealed record ShowDocumentResult(bool Success);
@@ -142,7 +184,7 @@ internal sealed record InlineValueVariableLookup(LspRange Range, string Variable
 internal sealed record DocumentHighlight(LspRange Range, int Kind);
 internal sealed record Hover(MarkupContent Contents, LspRange Range);
 internal sealed record SignatureHelpOptions;
-internal sealed record SignatureHelp(SignatureInformation[] Signatures, int ActiveParameter, int ActiveSignature = 0);
+internal sealed record SignatureHelp(SignatureInformation[] Signatures, int? ActiveParameter, int ActiveSignature = 0);
 internal sealed record SignatureInformation(string Label, SignatureParameter[] Parameters);
 internal sealed record SignatureParameter(string Label);
 internal sealed record MarkupContent(string Kind, string Value);
@@ -182,7 +224,9 @@ internal sealed record InlineCompletionItem(string InsertText, LspRange Range);
 internal sealed record TextEdit(LspRange Range, string NewText) : DocumentEdit(Range);
 internal sealed record CompletionSessionParams(string? PipeName, string? Secret, bool Isolated);
 internal sealed record EditorSessionParams(string? PipeName, string? TokenHash);
-internal sealed record CodeActionOptions(string[] CodeActionKinds);
+internal sealed record CodeActionOptions(string[] CodeActionKinds,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CodeActionKindDocumentation[]? Documentation);
+internal sealed record CodeActionKindDocumentation(string Kind, LspCommand Command);
 internal sealed record CodeActionParams(TextDocumentIdentifier TextDocument, LspRange Range, CodeActionContext Context);
 internal sealed record CodeActionContext(string[]? Only);
 internal sealed record CodeAction(string Title, string Kind, Diagnostic[] Diagnostics, WorkspaceEdit Edit);
@@ -236,6 +280,7 @@ internal sealed record SnippetString(string Value)
 [JsonSerializable(typeof(InlineValueVariableLookup[]))]
 [JsonSerializable(typeof(DocumentHighlight[]))]
 [JsonSerializable(typeof(Hover))]
+[JsonSerializable(typeof(MarkupContent))]
 [JsonSerializable(typeof(SignatureHelp))]
 [JsonSerializable(typeof(DocumentDiagnosticParams))]
 [JsonSerializable(typeof(DiagnosticReport))]

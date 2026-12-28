@@ -21,6 +21,7 @@ while ($null -ne ($request = [PowerShellLsp.Worker.AnalysisProtocol]::ReceiveReq
         [PowerShellLsp.Worker.AnalysisProtocol]::SendFormattingResponse($outputStream, $formatted)
         continue
     }
-    $response = Get-PowerShellLspAnalysis -Text $request.Text -SymbolsOnly:$request.SymbolsOnly -IncludeOutline:$request.IncludeOutline
+    $response = Get-PowerShellLspAnalysis -Text $request.Text -SymbolsOnly:$request.SymbolsOnly `
+        -IncludeOutline:$request.IncludeOutline -IncludeLabels:$request.IncludeLabels
     [PowerShellLsp.Worker.AnalysisProtocol]::SendResponse($outputStream, $response)
 }
