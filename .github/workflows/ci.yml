@@ -101,19 +101,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $env:POWERSHELL_LSP_TEST_VSIX = (Resolve-Path ./artifacts/vscode/*.vsix).Path
-          if ($IsLinux) {
-            $runtime = New-Item -ItemType Directory -ErrorAction Stop -Path (Join-Path $PWD "artifacts/vscode-runtime-$PID")
-            try {
-              chmod 700 $runtime.FullName
-              # Keep Unix socket paths short without storing files outside artifacts.
-              $env:XDG_RUNTIME_DIR = "/proc/$PID/cwd/artifacts/$($runtime.Name)"
-              xvfb-run -a bun run --cwd editors/vscode test:acceptance --code-version 1.151.1
-            } finally {
-              $runtime.Delete($true)
-            }
-          } else {
-            bun run --cwd editors/vscode test:acceptance --code-version 1.151.1
-          }
+          pwsh -NoProfile -File scripts/Test-Worktree.ps1 -Suite VSCode -CodeVersion 1.151.1
       - uses: actions/upload-artifact@v4
         with:
           name: vscode-${{ matrix.os }}-pwsh-${{ matrix.powershell.version }}

@@ -26,7 +26,7 @@ The VS Code tests use Mocha through `@vscode/test-cli`. To run or debug them fro
 
 The test host clears the standard GitHub CLI token variables. Avoid verbose VS Code launch logs in a shell with other credentials; Electron can log its startup environment.
 
-Put any run-specific scratch directories under `artifacts/` and remove them after testing. On Linux, a short `/proc/<runner-pid>/cwd/artifacts/...` path can point to the same scratch directory for test-host Unix sockets.
+For Fleet or subagent runs, see [parallel worktree testing](AGENTS.md#test-in-parallel-worktrees).
 
 ### Install and verify the VS Code extension
 

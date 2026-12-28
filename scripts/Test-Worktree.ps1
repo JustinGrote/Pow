@@ -1,0 +1,86 @@
+param(
+    [ValidateSet('Server', 'VSCode')]
+    [string] $Suite = 'Server',
+    [string] $Filter,
+    [string] $CodeVersion
+)
+
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+Set-StrictMode -Version Latest
+
+if (($Filter -and $Suite -ne 'Server') -or ($CodeVersion -and $Suite -ne 'VSCode')) {
+    throw 'Use -Filter with the Server suite and -CodeVersion with the VSCode suite.'
+}
+
+$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$hostName = if ($IsWindows) { 'powershell-lsp.exe' } else { 'powershell-lsp' }
+$server = Join-Path $root "artifacts/server/$hostName"
+$sarif = '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
+$headless = $IsLinux -and -not $env:DISPLAY -and -not $env:WAYLAND_DISPLAY
+$originalDirectory = [Environment]::CurrentDirectory
+$originalEnv = @{}
+foreach ($name in 'POWERSHELL_LSP_SERVER', 'POWERSHELL_LSP_TEST_SERVER', 'XDG_RUNTIME_DIR', 'TMPDIR', 'TMP', 'TEMP') {
+    $originalEnv[$name] = [Environment]::GetEnvironmentVariable($name)
+}
+
+Push-Location -LiteralPath $root
+try {
+    [Environment]::CurrentDirectory = $root
+    if ($Suite -eq 'Server') {
+        dotnet publish src/PowerShellLsp -c Release -o artifacts/server $sarif
+        dotnet publish src/DebugWorker -c Release -o artifacts/server/module/lib $sarif
+        # Restore before changing temp paths so NuGet can coordinate its shared package cache.
+        dotnet restore tests/PowerShellLsp.Tests
+    } elseif ($env:POWERSHELL_LSP_TEST_VSIX) {
+        if ($env:POWERSHELL_LSP_SERVER) {
+            throw 'Unset POWERSHELL_LSP_SERVER when testing the installed VSIX.'
+        }
+    } else {
+        $env:POWERSHELL_LSP_SERVER = (Resolve-Path -LiteralPath $server).Path
+        bun run --cwd editors/vscode build
+    }
+
+    $scratch = [IO.Directory]::CreateDirectory((Join-Path $root "artifacts/temp/$([guid]::NewGuid().ToString('N').Substring(0, 12))"))
+    try {
+        $testTemp = $scratch.FullName
+        if ($IsLinux) {
+            chmod 700 $scratch.FullName
+            # .NET named pipes and Electron sockets have short Unix path limits.
+            $testTemp = "/proc/$PID/cwd/artifacts/temp/$($scratch.Name)"
+            if ($Suite -eq 'VSCode' -and $headless) {
+                $env:XDG_RUNTIME_DIR = $testTemp
+            }
+        }
+        # macOS has no short /proc alias; leave its system temp in place for named pipes.
+        if (-not $IsMacOS) {
+            $env:TMPDIR = $env:TMP = $env:TEMP = $testTemp
+        }
+
+        if ($Suite -eq 'Server') {
+            $env:POWERSHELL_LSP_TEST_SERVER = $server
+            $testArgs = if ($Filter) { '--filter', $Filter }
+            dotnet test tests/PowerShellLsp.Tests --no-restore $sarif @testArgs
+            if (-not $Filter) {
+                Import-Module Pester -RequiredVersion 5.7.1
+                $result = Invoke-Pester -Configuration @{ Run = @{ Path = './tests/PowerShellLsp.Module.Tests.ps1'; PassThru = $true } }
+                if ($result.Result -ne 'Passed') { throw "Pester result: $($result.Result)." }
+            }
+        } else {
+            $testArgs = if ($CodeVersion) { '--code-version', $CodeVersion }
+            if ($headless) {
+                xvfb-run -a bun run --cwd editors/vscode test:acceptance @testArgs
+            } else {
+                bun run --cwd editors/vscode test:acceptance @testArgs
+            }
+        }
+    } finally {
+        $scratch.Delete($true)
+    }
+} finally {
+    foreach ($name in $originalEnv.Keys) {
+        [Environment]::SetEnvironmentVariable($name, $originalEnv[$name])
+    }
+    [Environment]::CurrentDirectory = $originalDirectory
+    Pop-Location
+}

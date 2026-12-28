@@ -15,6 +15,23 @@
 - Add focused flow tests for changed behavior. Reuse the `NativeServer` fixture in [NativeServerTests.cs](tests/PowerShellLsp.Tests/NativeServerTests.cs) to exercise LSP over the published executable. Set `POWERSHELL_LSP_TEST_SERVER` to that executable, then run `dotnet test tests/PowerShellLsp.Tests '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'` with a focused filter where appropriate. Use [Pester](tests/PowerShellLsp.Module.Tests.ps1) for the module and [Busted](editors/neovim/test/) for Neovim Lua.
 - Verify editor-visible changes in VS Code first. Use `bun run --cwd editors/vscode test:acceptance` to run Mocha through Microsoft's VS Code Test CLI; do not replace it with `bun test`. For an installed run, package with [Build-VSCodeExtension.ps1](scripts/Build-VSCodeExtension.ps1), set `POWERSHELL_LSP_TEST_VSIX` to the absolute package path, and unset `POWERSHELL_LSP_SERVER`. Use the platform and runtime pins in [CI](.github/workflows/ci.yml) and the [editor smoke commands](README.md#neovim) when relevant.
 - Put per-run test scratch under `artifacts/temp`, including temporary paths and `NUGET_SCRATCH` when overriding them. Remove scratch on exit; do not leave root-level test reports or use verbose Electron logs that can reveal credentials.
+
+### Test in parallel worktrees
+
+Give each Fleet agent or subagent its own Git worktree. Run [Test-Worktree.ps1](scripts/Test-Worktree.ps1) from that worktree, not the main checkout:
+
+```sh
+pwsh -NoProfile -File scripts/Test-Worktree.ps1
+# For a focused .NET run (skips Pester):
+pwsh -NoProfile -File scripts/Test-Worktree.ps1 -Filter 'FullyQualifiedName~NativeServerTests'
+
+bun install --frozen-lockfile --ignore-scripts
+pwsh -NoProfile -File scripts/Test-Worktree.ps1 -Suite VSCode -CodeVersion 1.151.1
+```
+
+The server run publishes the host and worker together before testing. The VS Code run builds the extension and uses that worktree's published server. Leave `POWERSHELL_LSP_TEST_VSIX` unset for development-mode acceptance; setting it tests the given package instead, as CI does. On headless Linux the runner starts a private Xvfb display and uses a short, per-run runtime path for Unix sockets. It cleans up its scratch under `artifacts/temp`.
+
+Build outputs, dependencies, and VS Code Test CLI profiles are local to each worktree. Keep shared NuGet and Bun download caches at their defaults, and don't run overlapping builds or acceptance runs in the **same** worktree.
 - Update the relevant [Astro feature and protocol docs](docs/src/pages/index.astro) and editor guides for user-visible changes. For startup or indexing changes, use [Measure-Initialization.ps1](scripts/Measure-Initialization.ps1) on an idle host with the [documented benchmark fixture and budgets](README.md#measure-initialization).
 - Use pwsh instead of bash to prepare and run scripts where possible
 - 
