@@ -127,7 +127,7 @@ public sealed partial class NativeServerTests
 
     private static Process StartSharedDebugTerminal(out string endpoint)
     {
-        endpoint = $"pow-lsp-dap-{Guid.NewGuid():N}";
+        endpoint = $"pow-dap-{Guid.NewGuid():N}";
         var executable = Environment.GetEnvironmentVariable("POWERSHELL_LSP_TEST_SERVER");
         Assert.False(string.IsNullOrEmpty(executable), "Set POWERSHELL_LSP_TEST_SERVER to the published native executable.");
         var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("POWERSHELL_LSP_PWSH") ?? "pwsh")

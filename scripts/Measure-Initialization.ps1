@@ -746,7 +746,7 @@ function Measure-SharedTerminal([string] $Executable, [string] $PsesScript) {
         } else {
             $pipe = 'pow-lsp-' + [guid]::NewGuid().ToString('N')
             $secret = [guid]::NewGuid().ToString('N')
-            $debugPipe = 'pow-lsp-dap-' + [guid]::NewGuid().ToString('N')
+            $debugPipe = 'pow-dap-' + [guid]::NewGuid().ToString('N')
             $childEnvironment.POWERSHELL_LSP_SESSION_PIPE = $pipe
             $childEnvironment.POWERSHELL_LSP_SESSION_SECRET = $secret
             $module = Join-Path (Split-Path -LiteralPath $Executable) 'module/Start-TerminalSession.ps1'
