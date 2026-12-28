@@ -38,7 +38,7 @@ public static class DebugProtocol
 
     public static bool IsTerminalPipeName(string? name)
     {
-        const string prefix = "pow-lsp-dap-";
+        const string prefix = "pow-d-";
         return name?.Length == prefix.Length + 32 && name.StartsWith(prefix, StringComparison.Ordinal) &&
             Guid.TryParseExact(name.AsSpan(prefix.Length), "N", out _);
     }

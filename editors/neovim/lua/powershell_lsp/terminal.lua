@@ -128,9 +128,9 @@ function M.open()
     'The PowerShell LSP client detached before the terminal could start')
 
   local bytes = assert(vim.uv.random(48), 'Could not generate PowerShell session credentials')
-  local pipe = 'pow-lsp-' .. hex(bytes:sub(1, 16))
+  local pipe = 'pow-' .. hex(bytes:sub(1, 16))
   local secret = hex(bytes:sub(17, 32))
-  local debug_pipe = 'pow-lsp-dap-' .. hex(bytes:sub(33, 48))
+  local debug_pipe = 'pow-d-' .. hex(bytes:sub(33, 48))
   local trust_file = vim.fs.joinpath(state_dir, 'trust')
   local watch = assert(vim.uv.new_fs_event(), 'Could not watch Neovim directory trust')
   local session

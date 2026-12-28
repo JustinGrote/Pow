@@ -5,10 +5,11 @@ namespace PowerShellLsp.Worker;
 
 public sealed record CompletionEndpoint(string Name, string Secret)
 {
-    private const string Prefix = "pow-lsp-";
+    private const string Prefix = "pow-";
 
     public static bool IsValid(string? name, string? secret) =>
-        name is { Length: 40 } && name.StartsWith(Prefix, StringComparison.Ordinal) &&
+        name is not null && name.Length == Prefix.Length + 32 &&
+        name.StartsWith(Prefix, StringComparison.Ordinal) &&
         Guid.TryParseExact(name.AsSpan(Prefix.Length), "N", out _) && Guid.TryParseExact(secret, "N", out _);
 }
 

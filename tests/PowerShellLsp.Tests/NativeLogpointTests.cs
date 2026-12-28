@@ -127,7 +127,7 @@ public sealed partial class NativeServerTests
 
     private static Process StartSharedDebugTerminal(out string endpoint)
     {
-        endpoint = $"pow-lsp-dap-{Guid.NewGuid():N}";
+        endpoint = $"pow-d-{Guid.NewGuid():N}";
         var executable = Environment.GetEnvironmentVariable("POW_TEST_SERVER");
         Assert.False(string.IsNullOrEmpty(executable), "Set POW_TEST_SERVER to the published native executable.");
         var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("POW_PWSH") ?? "pwsh")
@@ -142,7 +142,7 @@ public sealed partial class NativeServerTests
         foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-NoExit", "-CustomPipeName", endpoint,
             "-Command", command })
             start.ArgumentList.Add(argument);
-        start.Environment["POW_SESSION_PIPE"] = $"pow-lsp-{Guid.NewGuid():N}";
+        start.Environment["POW_SESSION_PIPE"] = $"pow-{Guid.NewGuid():N}";
         start.Environment["POW_SESSION_SECRET"] = Guid.NewGuid().ToString("N");
         var process = Process.Start(start)!;
         process.BeginErrorReadLine();

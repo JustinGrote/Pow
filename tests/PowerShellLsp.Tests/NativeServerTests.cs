@@ -11,8 +11,8 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
     private const string Uri = "file:///test.ps1";
 
     [Theory]
-    [InlineData("pow-lsp-dap-d8175f01b2814a0687cfbd2ecaf61181", true)]
-    [InlineData("pow-lsp-dap-d8175f01b2814a0687cfbd2ecaf6118g", false)]
+    [InlineData("pow-d-d8175f01b2814a0687cfbd2ecaf61181", true)]
+    [InlineData("pow-d-d8175f01b2814a0687cfbd2ecaf6118g", false)]
     [InlineData("dotnet-diagnostic-2997", false)]
     [InlineData(null, false)]
     public void DebugAttachOnlyAcceptsOwnedEndpointNames(string? name, bool expected) =>
@@ -1540,7 +1540,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         await server.SendAsync("textDocument/didOpen", null,
             new { textDocument = new { uri = Uri, version = 1, text, languageId = "powershell" } });
 
-        var pipeName = $"pow-lsp-{Guid.NewGuid():N}";
+        var pipeName = $"pow-{Guid.NewGuid():N}";
         var secret = Guid.NewGuid().ToString("N");
         using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
@@ -1597,7 +1597,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         await server.SendAsync("textDocument/didOpen", null,
             new { textDocument = new { uri = Uri, version = 1, text = "Get-Ch", languageId = "powershell" } });
 
-        var pipeName = $"pow-lsp-{Guid.NewGuid():N}";
+        var pipeName = $"pow-{Guid.NewGuid():N}";
         var secret = Guid.NewGuid().ToString("N");
         using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);

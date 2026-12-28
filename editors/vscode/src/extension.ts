@@ -42,10 +42,10 @@ export async function activate(context: ExtensionContext): Promise<void> {
     }
     let created = false;
     if (!session) {
-      const pipeName = `pow-lsp-${randomUUID().replaceAll("-", "")}`;
-      const debugPipe = `pow-lsp-dap-${randomUUID().replaceAll("-", "")}`;
+      const pipeName = `pow-${randomUUID().replaceAll("-", "")}`;
+      const debugPipe = `pow-d-${randomUUID().replaceAll("-", "")}`;
       const secret = randomUUID().replaceAll("-", "");
-      const editorPipe = `pow-lsp-editor-${randomUUID().replaceAll("-", "")}`;
+      const editorPipe = `pow-e-${randomUUID().replaceAll("-", "")}`;
       const editorToken = randomBytes(32);
       // Only a verifier, not the terminal's credential, may appear in LSP traces.
       const editorTokenHash = createHash("sha256").update(editorToken).digest("hex");

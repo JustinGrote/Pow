@@ -744,9 +744,9 @@ function Measure-SharedTerminal([string] $Executable, [string] $PsesScript) {
             $lspPipe = Open-PsesSamplePipe $details.languageServicePipeName
             $lspInput = $lspOutput = $lspPipe
         } else {
-            $pipe = 'pow-lsp-' + [guid]::NewGuid().ToString('N')
+            $pipe = 'pow-' + [guid]::NewGuid().ToString('N')
             $secret = [guid]::NewGuid().ToString('N')
-            $debugPipe = 'pow-lsp-dap-' + [guid]::NewGuid().ToString('N')
+            $debugPipe = 'pow-d-' + [guid]::NewGuid().ToString('N')
             $childEnvironment.POW_SESSION_PIPE = $pipe
             $childEnvironment.POW_SESSION_SECRET = $secret
             $module = Join-Path (Split-Path -LiteralPath $Executable) 'module/Pow.psd1'

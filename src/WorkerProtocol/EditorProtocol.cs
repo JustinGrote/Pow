@@ -16,7 +16,7 @@ public static class EditorProtocol
     public const int Version = 1;
     internal const int MaximumPathLength = 32_767;
     private const int MaximumFrameLength = 100 * 1024;
-    private const string PipePrefix = "pow-lsp-editor-";
+    private const string PipePrefix = "pow-e-";
     private static readonly MessagePackSerializer Serializer = new();
 
     public static bool IsPipeName(string? name) =>
