@@ -8,3 +8,4 @@ dist/
 TestResults/
 testResults.xml
 build-errors.sarif
+NuGetScratch*/
