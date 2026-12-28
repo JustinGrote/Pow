@@ -29,7 +29,7 @@ $null = [IO.Directory]::CreateDirectory($output)
 $vsix = Join-Path $output "$($manifest.name)-$($manifest.version)-$target.vsix"
 $packager = Join-Path $extension 'node_modules/@vscode/vsce/vsce'
 
-pnpm --dir $extension build
+bun run --cwd $extension build
 $staging = [IO.Directory]::CreateTempSubdirectory('powershell-lsp-vsix-')
 try {
     $dist = (New-Item -ItemType Directory -Path (Join-Path $staging.FullName 'dist')).FullName
@@ -42,7 +42,7 @@ try {
 
     Push-Location -LiteralPath $staging.FullName
     try {
-        node $packager package --no-dependencies --allow-missing-repository --skip-license --target $target --out $vsix
+        bun $packager package --no-dependencies --allow-missing-repository --skip-license --target $target --out $vsix
     }
     finally {
         Pop-Location

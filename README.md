@@ -4,7 +4,7 @@ An early PowerShell 7.4+ language server with a C# Native AOT host and a lazily 
 
 ## Build and test
 
-Use the .NET SDK selected by `global.json`, PowerShell 7.4+, Pester 5.7.1, Node 24, pnpm, and the [.NET Native AOT prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites) for your platform. On Linux, the obsolete-request flow test uses Python 3; run the VS Code test command under `xvfb-run` if there is no display.
+Use the .NET SDK selected by `global.json`, PowerShell 7.4+, Pester 5.7.1, Bun 1.5.0, and the [.NET Native AOT prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites) for your platform. Bun installs dependencies from `bun.lock` and runs TypeScript, Vite, Astro, VSIX packaging, and the VS Code Test CLI; no separate Node.js installation is needed for these commands. The extension and its Mocha tests still run in VS Code's own Node.js extension host. On Linux, the obsolete-request flow test uses Python 3; run the VS Code test command under `xvfb-run` if there is no display.
 
 ```sh
 dotnet publish src/PowerShellLsp -c Release -o artifacts/server '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
@@ -13,11 +13,11 @@ export POWERSHELL_LSP_TEST_SERVER="$PWD/artifacts/server/powershell-lsp"
 dotnet test tests/PowerShellLsp.Tests '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
 pwsh -NoProfile -Command 'Invoke-Pester -Configuration @{ Run = @{ Path = "./tests/PowerShellLsp.Module.Tests.ps1"; Exit = $true } }'
 
-pnpm install --frozen-lockfile
-pnpm --filter native-powershell-lsp build
+bun install --frozen-lockfile --ignore-scripts
+bun run --cwd editors/vscode build
 export POWERSHELL_LSP_SERVER="$POWERSHELL_LSP_TEST_SERVER"
-pnpm --filter native-powershell-lsp test:acceptance
-pnpm --filter powershell-lsp-docs build
+bun run --cwd editors/vscode test:acceptance
+bun run --cwd docs build
 ```
 
 On Windows, use the `.exe` path and set environment variables with `$env:`. Keep `module/` next to the executable. `POWERSHELL_LSP_PWSH` optionally sets the path to the PowerShell executable.
@@ -32,7 +32,7 @@ Put any run-specific scratch directories under `artifacts/` and remove them afte
 
 After publishing the native host and worker, run `pwsh -NoProfile -File scripts/Build-VSCodeExtension.ps1` on the target platform. Install the resulting VSIX from `artifacts/vscode` with **Extensions: Install from VSIX**. The VSIX includes the native server and module; only `pwsh` must already be on the extension host's `PATH`.
 
-To run the same Mocha suite against the installed package, unset `POWERSHELL_LSP_SERVER` and set `POWERSHELL_LSP_TEST_VSIX` to the absolute VSIX path before running `pnpm --filter native-powershell-lsp test:acceptance`. The runner installs the VSIX into its test profile rather than loading the workspace copy of the extension.
+To run the same Mocha suite against the installed package, unset `POWERSHELL_LSP_SERVER` and set `POWERSHELL_LSP_TEST_VSIX` to the absolute VSIX path before running `bun run --cwd editors/vscode test:acceptance`. The runner installs the VSIX into its test profile rather than loading the workspace copy of the extension.
 
 The GitHub Actions workflow builds the native host and VSIX on Linux, macOS, and Windows. Each runner tests PowerShell 7.4.22 and 7.7.1 with VS Code 1.151.1, and names the uploaded VSIX and compiler diagnostics by runner and runtime version. It verifies the official PowerShell archive before using it. The workflow can also be started manually with **Run workflow**.
 
@@ -124,7 +124,7 @@ To measure the user-visible first diagnostic in VS Code, run the lazy-open accep
 unset POWERSHELL_LSP_SERVER
 export POWERSHELL_LSP_TEST_VSIX="$PWD/artifacts/vscode/native-powershell-lsp-0.1.0-linux-x64.vsix"
 export POWERSHELL_LSP_TEST_TIMINGS=1
-xvfb-run -a pnpm --filter native-powershell-lsp test:acceptance --label trusted --fgrep "opens lazily"
+xvfb-run -a bun run --cwd editors/vscode test:acceptance --label trusted --fgrep "opens lazily"
 ```
 
 The `open-to-diagnostic-ms` sample includes extension activation, server launch, worker startup, and delivery of a diagnostic for an untitled buffer. It does not include VS Code's window startup or VSIX installation. Keep the VS Code and PowerShell versions fixed, exclude a warm-up run, and run samples without other builds or tests.
@@ -132,7 +132,7 @@ The `open-to-diagnostic-ms` sample includes extension activation, server launch,
 With the same environment variables, use the following command once per fresh Extension Development Host to measure the shared terminal and debugger:
 
 ```sh
-xvfb-run -a pnpm --filter native-powershell-lsp test:acceptance \
+xvfb-run -a bun run --cwd editors/vscode test:acceptance \
   --code-version 1.151.1 --label trusted \
   --grep 'uses isolated completion|attaches to the owned terminal'
 ```

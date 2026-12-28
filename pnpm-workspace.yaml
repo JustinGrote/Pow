@@ -1,5 +1,0 @@
-packages:
-  - editors/vscode
-  - docs
-allowBuilds:
-  '@vscode/vsce-sign': false

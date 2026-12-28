@@ -2,8 +2,8 @@
   "name": "powershell-lsp-docs",
   "private": true,
   "scripts": {
-    "build": "astro build",
-    "dev": "astro dev"
+    "build": "bun --bun astro build",
+    "dev": "bun --bun astro dev"
   },
   "dependencies": {
     "astro": "7.5.3"

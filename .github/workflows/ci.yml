@@ -25,10 +25,9 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
-      - uses: actions/setup-node@v6
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version: '24'
-      - uses: pnpm/action-setup@v4
+          bun-version: '1.5.0'
       - name: Install system dependencies
         if: runner.os == 'Linux'
         shell: bash
@@ -94,9 +93,10 @@ jobs:
           }
       - name: Package VS Code extension and build documentation
         run: |
-          pnpm install --frozen-lockfile
+          $PSNativeCommandUseErrorActionPreference = $true
+          bun install --frozen-lockfile --ignore-scripts
           pwsh -NoProfile -File scripts/Build-VSCodeExtension.ps1
-          pnpm --filter powershell-lsp-docs build
+          bun run --cwd docs build
       - name: Run acceptance against the installed VS Code extension
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -107,12 +107,12 @@ jobs:
               chmod 700 $runtime.FullName
               # Keep Unix socket paths short without storing files outside artifacts.
               $env:XDG_RUNTIME_DIR = "/proc/$PID/cwd/artifacts/$($runtime.Name)"
-              xvfb-run -a pnpm --filter native-powershell-lsp test:acceptance --code-version 1.151.1
+              xvfb-run -a bun run --cwd editors/vscode test:acceptance --code-version 1.151.1
             } finally {
               $runtime.Delete($true)
             }
           } else {
-            pnpm --filter native-powershell-lsp test:acceptance --code-version 1.151.1
+            bun run --cwd editors/vscode test:acceptance --code-version 1.151.1
           }
       - uses: actions/upload-artifact@v4
         with:

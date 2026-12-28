@@ -82,8 +82,8 @@
     ]
   },
   "scripts": {
-    "build": "tsc --noEmit && vite build && vite build --mode test",
-    "test:acceptance": "vscode-test"
+    "build": "bun --bun tsc --noEmit && bun --bun vite build && bun --bun vite build --mode test",
+    "test:acceptance": "bun --bun vscode-test"
   },
   "dependencies": {
     "vscode-languageclient": "12.0.0"
