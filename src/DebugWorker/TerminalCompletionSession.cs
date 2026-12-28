@@ -9,24 +9,26 @@ public sealed class TerminalCompletionSession : IDisposable
     private static TerminalCompletionSession? active;
     private readonly CancellationTokenSource lifetime = new();
     private readonly Task listener;
+    private readonly Action requestReady;
     private PendingCompletion? pending;
 
-    private TerminalCompletionSession(string pipeName, string secret)
+    private TerminalCompletionSession(string pipeName, string secret, Action requestReady)
     {
         if (!CompletionEndpoint.IsValid(pipeName, secret))
             throw new ArgumentException("Expected a PowerShell LSP session endpoint.");
 
+        this.requestReady = requestReady;
         var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         listener = ListenAsync(pipe, secret, lifetime.Token);
     }
 
-    public static void Start(string pipeName, string secret)
+    public static void Start(string pipeName, string secret, Action? requestReady = null)
     {
         if (active is not null)
             throw new InvalidOperationException("A PowerShell terminal session is already running.");
 
-        active = new(pipeName, secret);
+        active = new(pipeName, secret, requestReady ?? (() => { }));
     }
 
     public static void Stop() => Interlocked.Exchange(ref active, null)?.Dispose();
@@ -63,6 +65,7 @@ public sealed class TerminalCompletionSession : IDisposable
 
                         var work = new PendingCompletion(request, new(TaskCreationOptions.RunContinuationsAsynchronously));
                         Interlocked.Exchange(ref pending, work);
+                        requestReady();
                         CompletionReply reply;
                         try
                         {

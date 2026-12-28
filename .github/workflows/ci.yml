@@ -33,7 +33,15 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang zlib1g-dev xvfb
+          sudo apt-get install -y --no-install-recommends \
+            clang \
+            dbus-x11 \
+            libasound2t64 \
+            libgbm1 \
+            libnss3 \
+            xauth \
+            xvfb \
+            zlib1g-dev
       - name: Install pinned PowerShell runtime
         env:
           POWERSHELL_VERSION: ${{ matrix.powershell.version }}

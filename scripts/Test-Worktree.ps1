@@ -69,7 +69,7 @@ try {
         } else {
             $testArgs = if ($CodeVersion) { '--code-version', $CodeVersion }
             if ($headless) {
-                xvfb-run -a bun run --cwd editors/vscode test:acceptance @testArgs
+                dbus-run-session -- xvfb-run -a bun run --cwd editors/vscode test:acceptance @testArgs
             } else {
                 bun run --cwd editors/vscode test:acceptance @testArgs
             }
