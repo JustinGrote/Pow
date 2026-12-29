@@ -11,6 +11,8 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
     private const string Uri = "file:///test.ps1";
 
     [Theory]
+    [InlineData("pow-d-d8175f01b2814a0687cfbd2ecaf61181", true)]
+    [InlineData("pow-d-d8175f01b2814a0687cfbd2ecaf6118g", false)]
     [InlineData("pow-lsp-dap-d8175f01b2814a0687cfbd2ecaf61181", true)]
     [InlineData("pow-dap-d8175f01b2814a0687cfbd2ecaf61181", true)]
     [InlineData("pow-dap-d8175f01b2814a0687cfbd2ecaf6118g", false)]
@@ -65,7 +67,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
     [Fact]
     public async Task ConditionalBreakpointsUseTheRunningFrameAndCanBeReplacedAtTheSameLine()
     {
-        var directory = Directory.CreateTempSubdirectory("powershell-lsp-breakpoint-condition-");
+        var directory = Directory.CreateTempSubdirectory("pow-breakpoint-condition-");
         var script = Path.Combine(directory.FullName, "conditions.ps1");
         try
         {
@@ -129,7 +131,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
     [Fact]
     public async Task DebugConsoleReportsExpiredEvaluationAndKeepsTheFrameStopped()
     {
-        var directory = Directory.CreateTempSubdirectory("powershell-lsp-debug-timeout-");
+        var directory = Directory.CreateTempSubdirectory("pow-debug-timeout-");
         var script = Path.Combine(directory.FullName, "slow.ps1");
         try
         {
@@ -248,7 +250,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
     [Fact]
     public async Task DotSourcedDefinitionsAndReferencesRespectOrderAndUnsavedAmbiguity()
     {
-        var directory = Directory.CreateTempSubdirectory("powershell-lsp-dependency-");
+        var directory = Directory.CreateTempSubdirectory("pow-dependency-");
         var library = Path.Combine(directory.FullName, "helper.ps1");
         var other = Path.Combine(directory.FullName, "other.ps1");
         var source = new Uri(Path.Combine(directory.FullName, "main.ps1")).AbsoluteUri;
@@ -407,7 +409,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
     [Fact]
     public async Task WorkspaceSymbolsFollowOpenBuffersWatchedFilesAndWorkspaceFolders()
     {
-        var directory = Directory.CreateTempSubdirectory("powershell-lsp-index-");
+        var directory = Directory.CreateTempSubdirectory("pow-index-");
         try
         {
             var first = directory.CreateSubdirectory("first");
@@ -1279,7 +1281,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             Assert.Equal(resolves, item.TryGetProperty("data", out var data));
             if (resolves)
             {
-                Assert.NotEqual(Guid.Empty, data.GetProperty("powershellLspSnapshot").GetGuid());
+                Assert.NotEqual(Guid.Empty, data.GetProperty("powSnapshot").GetGuid());
                 Assert.True(data.GetProperty("start").GetInt32() >= 0);
             }
         }
@@ -1290,7 +1292,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
     public async Task NegotiatedCompletionDataMergeShrinksNativePayloadAndPreservesResolvedItems()
     {
         const int count = 100, selectedIndex = 37;
-        const string snapshotProperty = "powershellLspSnapshot";
+        const string snapshotProperty = "powSnapshot";
         var textDocument = new { uri = Uri };
         var text = string.Concat(Enumerable.Range(0, count).Select(i => $"function Get-Merge{i:D3}($Name{i:D3}) {{}}\n")) +
             "Get-MerOld -Name unchanged\n";
@@ -1600,7 +1602,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         await server.SendAsync("textDocument/didOpen", null,
             new { textDocument = new { uri = Uri, version = 1, text, languageId = "powershell" } });
 
-        var pipeName = $"pow-lsp-{Guid.NewGuid():N}";
+        var pipeName = $"pow-{Guid.NewGuid():N}";
         var secret = Guid.NewGuid().ToString("N");
         using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
@@ -1657,7 +1659,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         await server.SendAsync("textDocument/didOpen", null,
             new { textDocument = new { uri = Uri, version = 1, text = "Get-Ch", languageId = "powershell" } });
 
-        var pipeName = $"pow-lsp-{Guid.NewGuid():N}";
+        var pipeName = $"pow-{Guid.NewGuid():N}";
         var secret = Guid.NewGuid().ToString("N");
         using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
@@ -1682,7 +1684,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
     {
         await using var server = new NativeServer();
         await server.InitializeAsync(markupMessageSupport: markupMessageSupport);
-        var directory = Directory.CreateTempSubdirectory("powershell-lsp-");
+        var directory = Directory.CreateTempSubdirectory("pow-");
         var modulePath = Path.Combine(directory.FullName, "Sentinel.psm1");
         var marker = Path.Combine(directory.FullName, "executed.txt");
         try
@@ -1773,8 +1775,8 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
 
         internal NativeServer(string? pwshPath = null, bool dap = false)
         {
-            var path = Environment.GetEnvironmentVariable("POWERSHELL_LSP_TEST_SERVER");
-            Assert.False(string.IsNullOrEmpty(path), "Set POWERSHELL_LSP_TEST_SERVER to the published native executable.");
+            var path = Environment.GetEnvironmentVariable("POW_TEST_SERVER");
+            Assert.False(string.IsNullOrEmpty(path), "Set POW_TEST_SERVER to the published native executable.");
             var startInfo = new ProcessStartInfo(path)
             {
                 UseShellExecute = false,
@@ -1783,7 +1785,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
                 RedirectStandardError = true,
             };
             if (pwshPath is not null)
-                startInfo.Environment["POWERSHELL_LSP_PWSH"] = pwshPath;
+                startInfo.Environment["POW_PWSH"] = pwshPath;
             if (dap)
                 startInfo.ArgumentList.Add("dap");
             process = Process.Start(startInfo)!;

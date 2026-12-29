@@ -18,7 +18,7 @@ suite("PowerShell in Restricted Mode", () => {
       "vscode.executeCompletionItemProvider", document.uri, new Position(0, 10),
     );
     assert.ok(!completion.items.some(item => item.detail === "Isolated PowerShell"));
-    await assert.rejects(Promise.resolve(commands.executeCommand("powershellLsp.openSession")),
+    await assert.rejects(Promise.resolve(commands.executeCommand("pow.openSession")),
       /Trust this workspace before opening a PowerShell shared terminal/);
     assert.equal(window.terminals.length, 0);
     await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
@@ -33,7 +33,7 @@ suite("PowerShell in Restricted Mode", () => {
     });
     const editor = await window.showTextDocument(document);
     try {
-      const extension = extensions.getExtension("powershell-lsp.native-powershell-lsp");
+      const extension = extensions.getExtension("pow.pow");
       assert.ok(extension);
       await extension.activate();
       const position = new Position(1, "Show-Selection -na".length);
@@ -68,7 +68,7 @@ suite("PowerShell in Restricted Mode", () => {
     });
     await window.showTextDocument(document);
     try {
-      const extension = extensions.getExtension("powershell-lsp.native-powershell-lsp");
+      const extension = extensions.getExtension("pow.pow");
       assert.ok(extension);
       await extension.activate();
       const definitionsAt = (line: number, character: number) => commands.executeCommand<Location[] | undefined>(
@@ -115,7 +115,7 @@ suite("PowerShell in Restricted Mode", () => {
     });
     await window.showTextDocument(document);
     try {
-      const extension = extensions.getExtension("powershell-lsp.native-powershell-lsp");
+      const extension = extensions.getExtension("pow.pow");
       assert.ok(extension);
       await extension.activate();
       const declarationStart = declaration.indexOf("$Name");
@@ -154,7 +154,7 @@ suite("PowerShell in Restricted Mode", () => {
     });
     await window.showTextDocument(document);
     try {
-      const extension = extensions.getExtension("powershell-lsp.native-powershell-lsp");
+      const extension = extensions.getExtension("pow.pow");
       assert.ok(extension);
       await extension.activate();
       const definitionAt = (line: number) => commands.executeCommand<Location[] | undefined>(

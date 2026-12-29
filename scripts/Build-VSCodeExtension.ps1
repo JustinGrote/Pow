@@ -17,11 +17,10 @@ if (-not $platform -or $arch -notin 'x64', 'arm64') {
     throw 'Build the VSIX on Linux, macOS, or Windows x64/arm64.'
 }
 $target = "$platform-$arch"
-$nativeHost = if ($IsWindows) { 'powershell-lsp.exe' } else { 'powershell-lsp' }
-foreach ($required in $nativeHost, 'module/PowerShellLsp.psd1', 'module/Start-CompletionWorker.ps1',
-    'module/Start-TerminalSession.ps1', 'module/lib/DebugWorker.dll') {
+$nativeHost = if ($IsWindows) { 'pow.exe' } else { 'pow' }
+foreach ($required in $nativeHost, 'module/Pow.psd1', 'module/lib/DebugWorker.dll', 'module/lib/Pow.Module.dll') {
     if (-not (Test-Path -LiteralPath (Join-Path $server $required) -PathType Leaf)) {
-        throw "The published server directory is missing $required. Publish the native host and debug worker first."
+        throw "The published server directory is missing $required. Publish the native host and PowerShell module first."
     }
 }
 
@@ -32,7 +31,7 @@ $vsix = Join-Path $output "$($manifest.name)-$($manifest.version)-$target.vsix"
 $packager = Join-Path $extension 'node_modules/@vscode/vsce/vsce'
 
 bun run --cwd $extension build
-$staging = [IO.Directory]::CreateTempSubdirectory('powershell-lsp-vsix-')
+$staging = [IO.Directory]::CreateTempSubdirectory('pow-vsix-')
 try {
     $dist = (New-Item -ItemType Directory -Path (Join-Path $staging.FullName 'dist')).FullName
     foreach ($bundle in Get-ChildItem -LiteralPath (Join-Path $extension 'dist') -File) {

@@ -12,12 +12,12 @@ local function run()
   vim.api.nvim_win_set_cursor(0, { 2, 0 })
   dap.set_breakpoint()
   local stopped
-  dap.listeners.after.event_stopped['powershell-lsp-test'] = function(session, event)
+  dap.listeners.after.event_stopped['pow-test'] = function(session, event)
     if event.reason == 'breakpoint' then
       stopped = session
     end
   end
-  dap.run({ type = 'powershell-lsp', request = 'launch', name = 'Test PowerShell', script = file })
+  dap.run({ type = 'pow', request = 'launch', name = 'Test PowerShell', script = file })
   assert(vim.wait(10000, function() return stopped ~= nil end), 'The PowerShell debugger did not hit the breakpoint')
 
   local frame

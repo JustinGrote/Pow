@@ -1,18 +1,25 @@
 BeforeAll {
-    $module = if ($env:POWERSHELL_LSP_TEST_SERVER) {
-        Join-Path (Split-Path -Parent $env:POWERSHELL_LSP_TEST_SERVER) 'module'
+    $module = if ($env:POW_TEST_SERVER) {
+        Join-Path (Split-Path -Parent $env:POW_TEST_SERVER) 'module'
     } else {
         Join-Path $PSScriptRoot '../artifacts/server/module'
     }
-    foreach ($library in Get-ChildItem (Join-Path $module 'lib') -Filter '*.dll' -File) {
-        Add-Type -LiteralPath $library.FullName
+    Import-Module (Join-Path $module 'Pow.psd1') -ErrorAction Stop
+}
+
+Describe 'PowerShell module' {
+    It 'exports binary cmdlets' {
+        $commands = Get-Command Get-PowAnalysis, Start-StaticWorker, Start-DebugWorker,
+            Start-CompletionWorker, Start-TerminalSession
+
+        $commands.CommandType | Should -Be @('Cmdlet', 'Cmdlet', 'Cmdlet', 'Cmdlet', 'Cmdlet')
+        $commands.Source | Select-Object -Unique | Should -Be 'Pow'
     }
-    Import-Module (Join-Path $module 'PowerShellLsp.psd1') -ErrorAction Stop
 }
 
 Describe 'PowerShell AST analysis' {
     It 'reports a useful parse error for an incomplete function' {
-        $result = Get-PowerShellLspAnalysis -Text 'function Invoke-Test {'
+        $result = Get-PowAnalysis -Text 'function Invoke-Test {'
 
         $result.Diagnostics | Should -HaveCount 1
         $result.Diagnostics[0].Code | Should -Be 'MissingEndCurlyBrace'
@@ -43,13 +50,13 @@ function Fake {
     }
 }
 '@
-        $result = Get-PowerShellLspAnalysis -Text $script
+        $result = Get-PowAnalysis -Text $script
 
         $result.Diagnostics | Should -BeNullOrEmpty
         $result.Functions.Name -join ',' | Should -Be 'Outer,Inner'
         $result.Folds | Should -HaveCount 2
 
-        $outline = Get-PowerShellLspAnalysis -Text $script -SymbolsOnly
+        $outline = Get-PowAnalysis -Text $script -SymbolsOnly
         $outline.Functions.Name -join ',' | Should -Be 'Outer,Inner'
         $outline.Folds | Should -BeNullOrEmpty
         $outline.Highlights | Should -BeNullOrEmpty
@@ -66,7 +73,7 @@ function Duplicate {}
 function Duplicate {}
 Duplicate
 '@
-        $analysis = Get-PowerShellLspAnalysis -Text $script
+        $analysis = Get-PowAnalysis -Text $script
         $analysis.HasDynamicInvocation | Should -BeTrue
         $occurrences = $analysis.Occurrences
         $occurrences.Name -join ',' | Should -BeExactly 'Get-Thing,Other,get-thing'
@@ -86,7 +93,7 @@ Duplicate
 . "$PSScriptRoot/*.ps1"
 Write-Output "$PSScriptRoot/not-a-call.ps1"
 '@
-        $links = (Get-PowerShellLspAnalysis -Text $script).Links
+        $links = (Get-PowAnalysis -Text $script).Links
         $links.RelativePath -join ',' | Should -BeExactly './space name.ps1,./tool.ps1'
         $script.Substring($links[0].Start, $links[0].End - $links[0].Start) |
             Should -BeExactly '"$PSScriptRoot/space name.ps1"'
@@ -99,14 +106,14 @@ Write-Output "$PSScriptRoot/not-a-call.ps1"
         @{ Source = '# using module is intentionally not recognized as a comment by the guard' }
     ) {
         $text = "$Source`nfunction Get-Sample {}`n"
-        $analysis = Get-PowerShellLspAnalysis -Text $text
+        $analysis = Get-PowAnalysis -Text $text
         $analysis.Diagnostics | Should -HaveCount 1
         $analysis.Diagnostics[0].Code | Should -Be 'PowerShellLspStaticParseDeferred'
         $analysis.Functions | Should -BeNullOrEmpty
         $analysis.Links | Should -BeNullOrEmpty
         $analysis.ParameterVariableUses | Should -BeNullOrEmpty
-        (Get-PowerShellLspAnalysis -Text $text -SymbolsOnly).Functions | Should -BeNullOrEmpty
-        $outline = Get-PowerShellLspAnalysis -Text "$text`nclass Sample { [int] `$Value }" -IncludeOutline
+        (Get-PowAnalysis -Text $text -SymbolsOnly).Functions | Should -BeNullOrEmpty
+        $outline = Get-PowAnalysis -Text "$text`nclass Sample { [int] `$Value }" -IncludeOutline
         $outline.Diagnostics[0].Code | Should -Be 'PowerShellLspStaticParseDeferred'
         $outline.TypeInfo | Should -BeNullOrEmpty
 
@@ -117,7 +124,7 @@ Write-Output "$PSScriptRoot/not-a-call.ps1"
     }
 
     It 'continues analyzing a namespace directive and normal type constraints' {
-        $analysis = Get-PowerShellLspAnalysis -Text "using namespace System`nfunction Get-Sample([string] `$Name, [switch] `$Short) {}"
+        $analysis = Get-PowAnalysis -Text "using namespace System`nfunction Get-Sample([string] `$Name, [switch] `$Short) {}"
         $analysis.Diagnostics | Should -BeNullOrEmpty
         $analysis.Functions.Name | Should -Be 'Get-Sample'
     }
@@ -127,12 +134,12 @@ Write-Output "$PSScriptRoot/not-a-call.ps1"
         $conditional = 'if ($true) { . "$PSScriptRoot/alternate.ps1" }'
         $call = 'Get-ImportedValue'
         $text = "$library`n$call`nfunction Local { Get-InFunction }"
-        $analysis = Get-PowerShellLspAnalysis -Text $text
+        $analysis = Get-PowAnalysis -Text $text
         $analysis.Links[0].DotSourceStart | Should -Be 0
         $analysis.ExternalCalls.Name | Should -BeExactly $call
         $analysis.HasDynamicInvocation | Should -BeTrue
 
-        $analysis = Get-PowerShellLspAnalysis -Text "$library`n$conditional`n$call"
+        $analysis = Get-PowAnalysis -Text "$library`n$conditional`n$call"
         $analysis.Links[1].DotSourceStart | Should -BeNullOrEmpty
         $analysis.ExternalCalls | Should -BeNullOrEmpty
     }
@@ -146,7 +153,7 @@ enum Shade { Red }
 [Child[]] $items = @()
 "[Child]"
 '@
-        $types = (Get-PowerShellLspAnalysis -Text $script).TypeInfo
+        $types = (Get-PowAnalysis -Text $script).TypeInfo
         $types.Definitions.Name -join ',' | Should -BeExactly 'Parent,Child,Shade'
         $types.Definitions[1].BaseName | Should -BeExactly 'parent'
         $types.Definitions[2].IsEnum | Should -BeTrue
@@ -165,12 +172,12 @@ class Sample {
 class Empty {}
 enum Shade { Red = 12 }
 '@
-        $ordinary = Get-PowerShellLspAnalysis -Text $script
+        $ordinary = Get-PowAnalysis -Text $script
         $ordinary.TypeInfo.Definitions[0].Members | Should -BeNullOrEmpty
-        $index = Get-PowerShellLspAnalysis -Text $script -SymbolsOnly -IncludeOutline
+        $index = Get-PowAnalysis -Text $script -SymbolsOnly -IncludeOutline
         $index.TypeInfo.Definitions.Name -join ',' | Should -BeExactly 'Sample,Empty,Shade'
         $index.TypeInfo.Definitions[0].Members | Should -BeNullOrEmpty
-        $outline = Get-PowerShellLspAnalysis -Text $script -IncludeOutline
+        $outline = Get-PowAnalysis -Text $script -IncludeOutline
         $members = $outline.TypeInfo.Definitions[0].Members
         $members.Name -join ',' | Should -BeExactly 'Value,Scoped,Return'
         ($members | ForEach-Object { $script.Substring($_.NameStart, $_.NameEnd - $_.NameStart) }) -join ',' |
@@ -193,7 +200,7 @@ function Show-Explicit { [CmdletBinding(PositionalBinding=$false)] param($Name) 
 Show-Explicit apple
 '@
         $script = $script -replace '\r?\n', "`r`n"
-        $hints = @((Get-PowerShellLspAnalysis -Text $script).Occurrences.PositionalHints.Where({ $null -ne $_ }))
+        $hints = @((Get-PowAnalysis -Text $script).Occurrences.PositionalHints.Where({ $null -ne $_ }))
         $hints.Name -join ',' | Should -BeExactly 'First,Second'
         $hints.ParameterIndex -join ',' | Should -BeExactly '0,1'
         $hints.Start | Should -Be @($script.IndexOf("'a🦚 b'"), $script.IndexOf('42'))
@@ -211,7 +218,7 @@ function Get-Root {
 }
 Get-Leaf
 '@
-        $calls = (Get-PowerShellLspAnalysis -Text $script).FunctionCalls
+        $calls = (Get-PowAnalysis -Text $script).FunctionCalls
         $calls | Should -HaveCount 1
         $calls[0].Caller | Should -BeExactly 'Get-Root'
         $calls[0].Callee | Should -BeExactly 'Get-Leaf'
@@ -228,7 +235,7 @@ function First([string] $Name = $Name) {
 function Second { param([ValidateScript({ $Name })] ${Name}) if ($true) { $NAME } }
 $Name
 '@
-        $analysis = Get-PowerShellLspAnalysis -Text $script
+        $analysis = Get-PowAnalysis -Text $script
         $analysis.Diagnostics | Should -BeNullOrEmpty
         $uses = $analysis.ParameterVariableUses
         $uses | Should -HaveCount 2
@@ -237,15 +244,15 @@ $Name
         ($uses | ForEach-Object { $script.Substring($_.Declaration.Start, $_.Declaration.End - $_.Declaration.Start) }) -join ',' |
             Should -BeExactly '$Name,${Name}'
         $uses.Declaration.Start | Should -Be @($script.IndexOf('$Name'), $script.IndexOf('${Name}'))
-        (Get-PowerShellLspAnalysis -Text $script -SymbolsOnly).ParameterVariableUses | Should -BeNullOrEmpty
-        (Get-PowerShellLspAnalysis -Text "$script`n& `$command").ParameterVariableUses | Should -BeNullOrEmpty
-        (Get-PowerShellLspAnalysis -Text "$script`nif (").ParameterVariableUses | Should -BeNullOrEmpty
+        (Get-PowAnalysis -Text $script -SymbolsOnly).ParameterVariableUses | Should -BeNullOrEmpty
+        (Get-PowAnalysis -Text "$script`n& `$command").ParameterVariableUses | Should -BeNullOrEmpty
+        (Get-PowAnalysis -Text "$script`nif (").ParameterVariableUses | Should -BeNullOrEmpty
     }
 
     It 'caps parameter variable uses without failing the analysis' {
         $limit = [PowerShellLsp.Worker.AnalysisProtocol]::MaximumParameterVariableUses
         $script = 'function Show-Example($Name) {' + ('$Name;' * ($limit + 1)) + '}'
-        $analysis = Get-PowerShellLspAnalysis -Text $script
+        $analysis = Get-PowAnalysis -Text $script
         $analysis.Diagnostics | Should -BeNullOrEmpty
         $analysis.ParameterVariableUses | Should -HaveCount $limit
         $analysis.ParameterVariableUses[-1].Start | Should -Be ($script.LastIndexOf('$Name') - '$Name;'.Length)
@@ -261,7 +268,7 @@ function Nested { $Name }
 function HasOwn($Name) { $Name }
 '$Name' # $Name
 '@
-        $analysis = Get-PowerShellLspAnalysis -Text $script
+        $analysis = Get-PowAnalysis -Text $script
         $analysis.Diagnostics | Should -BeNullOrEmpty
         $uses = $analysis.ParameterVariableUses
         $uses | Should -HaveCount 3
@@ -270,19 +277,19 @@ function HasOwn($Name) { $Name }
         $scriptUses.Start | Should -Be @($script.IndexOf('$nAME'), $script.IndexOf('$NAME'))
         ($scriptUses | ForEach-Object { $script.Substring($_.Start, $_.End - $_.Start) }) -join ',' | Should -BeExactly '$nAME,$NAME'
         $scriptUses.Declaration.End | Should -Be @(($declaration + 5), ($declaration + 5))
-        (Get-PowerShellLspAnalysis -Text $script -SymbolsOnly).ParameterVariableUses | Should -BeNullOrEmpty
+        (Get-PowAnalysis -Text $script -SymbolsOnly).ParameterVariableUses | Should -BeNullOrEmpty
     }
 
     It 'runs dynamic invocation detection for scripts with parameters even without functions or static imports' {
         foreach ($command in '& $command', '. $scriptPath', 'Invoke-Expression $command') {
-            $analysis = Get-PowerShellLspAnalysis -Text "param(`$Name)`n`$Name`n$command"
+            $analysis = Get-PowAnalysis -Text "param(`$Name)`n`$Name`n$command"
             $analysis.Diagnostics | Should -BeNullOrEmpty
             $analysis.HasDynamicInvocation | Should -BeTrue
             $analysis.ParameterVariableUses | Should -BeNullOrEmpty
-            (Get-PowerShellLspAnalysis -Text $command).HasDynamicInvocation | Should -BeFalse
+            (Get-PowAnalysis -Text $command).HasDynamicInvocation | Should -BeFalse
         }
         $script = 'param($Name); $Name' + "`n" + '. "$PSScriptRoot/helper.ps1"' + "`nGet-ImportedValue"
-        $analysis = Get-PowerShellLspAnalysis -Text $script
+        $analysis = Get-PowAnalysis -Text $script
         $analysis.HasDynamicInvocation | Should -BeTrue
         $analysis.ParameterVariableUses | Should -BeNullOrEmpty
         $analysis.ExternalCalls.Name | Should -BeExactly 'Get-ImportedValue'
@@ -291,7 +298,7 @@ function HasOwn($Name) { $Name }
     It 'shares the parameter variable use cap without displacing function uses' {
         $limit = [PowerShellLsp.Worker.AnalysisProtocol]::MaximumParameterVariableUses
         $script = 'param($Name);' + ('$Name;' * $limit) + 'function HasOwn($Other) { $Other }'
-        $uses = (Get-PowerShellLspAnalysis -Text $script).ParameterVariableUses
+        $uses = (Get-PowAnalysis -Text $script).ParameterVariableUses
         $uses | Should -HaveCount $limit
         $uses.Where({ $_.Start -eq $script.LastIndexOf('$Other') }) | Should -HaveCount 1
         $uses.Where({ $_.Declaration.Start -eq $script.IndexOf('$Name') }) | Should -HaveCount ($limit - 1)

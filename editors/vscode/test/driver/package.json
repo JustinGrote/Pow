@@ -1,6 +1,6 @@
 {
-  "name": "powershell-lsp-acceptance-driver",
-  "publisher": "powershell-lsp",
+  "name": "pow-acceptance-driver",
+  "publisher": "pow",
   "version": "0.0.0",
   "engines": { "vscode": "^1.105.0" },
   "private": true

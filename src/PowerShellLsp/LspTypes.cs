@@ -219,7 +219,7 @@ internal sealed record CompletionResolveData(
     [property: JsonPropertyName(CompletionResolveData.SnapshotProperty), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? SnapshotId,
     int Start)
 {
-    internal const string SnapshotProperty = "powershellLspSnapshot";
+    internal const string SnapshotProperty = "powSnapshot";
 }
 internal sealed record InlineCompletionParams(TextDocumentIdentifier TextDocument, Position Position, InlineCompletionContext Context);
 internal sealed record InlineCompletionContext(JsonElement? SelectedCompletionInfo);

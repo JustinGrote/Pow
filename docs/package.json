@@ -1,5 +1,5 @@
 {
-  "name": "powershell-lsp-docs",
+  "name": "pow-docs",
   "private": true,
   "scripts": {
     "build": "bun --bun astro build",

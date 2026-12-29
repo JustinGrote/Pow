@@ -14,7 +14,7 @@ reply. Use -EditBurstSize to override 16 edits.
 
 .PARAMETER LinuxResources
 Run only the Linux server-tree resource scenario. Example (from the repository root):
-pwsh -NoLogo -NoProfile -File scripts/Measure-Initialization.ps1 -ServerPath artifacts/parser-boundary/server/powershell-lsp -LinuxResources -Iterations 5 -ResourceRounds 60
+pwsh -NoLogo -NoProfile -File scripts/Measure-Initialization.ps1 -ServerPath artifacts/parser-boundary/server/pow -LinuxResources -Iterations 5 -ResourceRounds 60
 
 Each iteration starts a fresh server. After initialize, measure 1 second idle, then
 verify the first outline of the untitled 128-function edit fixture. Measure 1 second
@@ -451,15 +451,15 @@ function Measure-Server([string] $Executable, [string[]] $ArgumentList, [string]
         }
     }
     foreach ($argument in $ArgumentList) { $start.ArgumentList.Add($argument) }
-    $start.Environment['POWERSHELL_LSP_PWSH'] = $PowerShellPath
+    $start.Environment['POW_PWSH'] = $PowerShellPath
 
     $listener = $null
     if ($WorkerGate) {
         $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
         $listener.Start()
-        $start.Environment['POWERSHELL_LSP_PWSH'] = $WorkerGate
-        $start.Environment['POWERSHELL_LSP_BENCH_PWSH'] = $PowerShellPath
-        $start.Environment['POWERSHELL_LSP_BENCH_GATE'] = [string] $listener.LocalEndpoint.Port
+        $start.Environment['POW_PWSH'] = $WorkerGate
+        $start.Environment['POW_BENCH_PWSH'] = $PowerShellPath
+        $start.Environment['POW_BENCH_GATE'] = [string] $listener.LocalEndpoint.Port
     }
 
     $process = $null
@@ -723,7 +723,7 @@ function Measure-SharedTerminal([string] $Executable, [string] $PsesScript) {
     $timeout = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(30))
     $tmuxSocket = Join-Path $scratch.FullName 'tmux'
     $childEnvironment = @{ HOME = $HOME; PATH = $env:PATH; LANG = 'C.UTF-8'; TERM = 'xterm';
-        TMPDIR = $scratch.FullName; POWERSHELL_LSP_PWSH = $PowerShellPath; POWERSHELL_TELEMETRY_OPTOUT = '1' }
+        TMPDIR = $scratch.FullName; POW_PWSH = $PowerShellPath; POWERSHELL_TELEMETRY_OPTOUT = '1' }
     $lsp = $dap = $lspPipe = $dapPipe = $null
     try {
         $probeUri = [uri]::new((Join-Path $scratch.FullName 'probe.ps1')).AbsoluteUri
@@ -744,15 +744,16 @@ function Measure-SharedTerminal([string] $Executable, [string] $PsesScript) {
             $lspPipe = Open-PsesSamplePipe $details.languageServicePipeName
             $lspInput = $lspOutput = $lspPipe
         } else {
-            $pipe = 'pow-lsp-' + [guid]::NewGuid().ToString('N')
+            $pipe = 'pow-' + [guid]::NewGuid().ToString('N')
             $secret = [guid]::NewGuid().ToString('N')
-            $debugPipe = 'pow-dap-' + [guid]::NewGuid().ToString('N')
-            $childEnvironment.POWERSHELL_LSP_SESSION_PIPE = $pipe
-            $childEnvironment.POWERSHELL_LSP_SESSION_SECRET = $secret
-            $module = Join-Path (Split-Path -LiteralPath $Executable) 'module/Start-TerminalSession.ps1'
-            $null = Invoke-SharedSampleTmux ($launch + @('-CustomPipeName', $debugPipe, '-File', $module))
-            $childEnvironment.Remove('POWERSHELL_LSP_SESSION_PIPE')
-            $childEnvironment.Remove('POWERSHELL_LSP_SESSION_SECRET')
+            $debugPipe = 'pow-d-' + [guid]::NewGuid().ToString('N')
+            $childEnvironment.POW_SESSION_PIPE = $pipe
+            $childEnvironment.POW_SESSION_SECRET = $secret
+            $module = Join-Path (Split-Path -LiteralPath $Executable) 'module/Pow.psd1'
+            $command = "`$ErrorActionPreference = 'Stop'; Import-Module -Name '$($module.Replace("'", "''"))'; Start-TerminalSession"
+            $null = Invoke-SharedSampleTmux ($launch + @('-CustomPipeName', $debugPipe, '-Command', $command))
+            $childEnvironment.Remove('POW_SESSION_PIPE')
+            $childEnvironment.Remove('POW_SESSION_SECRET')
             $lsp = Start-SharedSampleProcess $Executable @() $childEnvironment
             $lspInput = $lsp.StandardInput.BaseStream
             $lspOutput = $lsp.StandardOutput.BaseStream
@@ -796,7 +797,7 @@ function Measure-SharedTerminal([string] $Executable, [string] $PsesScript) {
             $dapPipe = Open-PsesSamplePipe $details.debugServicePipeName
             $dapInput = $dapOutput = $dapPipe
         } else {
-            $childEnvironment.POWERSHELL_LSP_DAP_PIPE = $debugPipe
+            $childEnvironment.POW_DAP_PIPE = $debugPipe
             $dap = Start-SharedSampleProcess $Executable @('dap') $childEnvironment
             $dapInput = $dap.StandardInput.BaseStream
             $dapOutput = $dap.StandardOutput.BaseStream
@@ -870,9 +871,9 @@ import socket
 import subprocess
 import sys
 
-with socket.create_connection(("127.0.0.1", int(os.environ["POWERSHELL_LSP_BENCH_GATE"]))) as control:
+with socket.create_connection(("127.0.0.1", int(os.environ["POW_BENCH_GATE"]))) as control:
     control.settimeout(15)
-    with subprocess.Popen([os.environ["POWERSHELL_LSP_BENCH_PWSH"], *sys.argv[1:]], stdout=subprocess.PIPE) as worker:
+    with subprocess.Popen([os.environ["POW_BENCH_PWSH"], *sys.argv[1:]], stdout=subprocess.PIPE) as worker:
         index = 0
         while True:
             header = worker.stdout.read(4)
@@ -974,7 +975,7 @@ $workspace = $null
 try {
     if ($PsesStartScript) {
         $pses = (Resolve-Path -LiteralPath $PsesStartScript).Path
-        $psesScratch = [IO.Directory]::CreateTempSubdirectory('powershell-lsp-pses-')
+        $psesScratch = [IO.Directory]::CreateTempSubdirectory('pow-pses-')
         $targets['PSES'] = @{
             Executable = $PowerShellPath
             Arguments = @(
@@ -998,7 +999,7 @@ try {
     }
 
     if ($WorkspaceFiles) {
-        $workspace = [IO.Directory]::CreateTempSubdirectory('powershell-lsp-benchmark-')
+        $workspace = [IO.Directory]::CreateTempSubdirectory('pow-benchmark-')
         $workspaceUri = [uri]::new($workspace.FullName).AbsoluteUri
         $workspaceQuery = 'Get-WorkspaceBenchmarkTarget'
         for ($i = 1; $i -le $WorkspaceFiles; $i++) {

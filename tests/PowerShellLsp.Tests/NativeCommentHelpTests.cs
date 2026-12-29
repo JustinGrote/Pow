@@ -2,7 +2,7 @@ using System.Text.Json;
 
 public sealed partial class NativeServerTests
 {
-    private const string CommentHelpDocumentationCommand = "powershellLsp.showCommentBasedHelpDocumentation";
+    private const string CommentHelpDocumentationCommand = "pow.showCommentBasedHelpDocumentation";
 
     [Theory]
     [InlineData(null, true, true)]
@@ -20,7 +20,7 @@ public sealed partial class NativeServerTests
         Assert.Equal(hasDocumentation, capabilities.GetProperty("codeActionProvider").TryGetProperty("documentation", out _));
         List<string> expectedCommands = [];
         if (codeLens && showDocument == true)
-            expectedCommands.Add("powershellLsp.showFirstCall");
+            expectedCommands.Add("pow.showFirstCall");
         if (hasDocumentation)
             expectedCommands.Add(CommentHelpDocumentationCommand);
         Assert.Equal(expectedCommands.Count > 0, capabilities.TryGetProperty("executeCommandProvider", out var commands));

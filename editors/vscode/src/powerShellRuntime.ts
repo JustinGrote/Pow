@@ -3,8 +3,8 @@ import { commands, languages, ProgressLocation, window, type ExtensionContext, t
 import { discoverLocalPowerShell, downloadedPowerShell, installPowerShellRelease, listPowerShellReleases } from "./powerShellReleases.js";
 
 const selectionKey = "powerShellRuntime";
-const selectCommand = "powershellLsp.selectPowerShell";
-const installCommand = "powershellLsp.installPowerShell";
+const selectCommand = "pow.selectPowerShell";
+const installCommand = "pow.installPowerShell";
 
 interface RuntimeSelection {
   label: string;
@@ -13,9 +13,9 @@ interface RuntimeSelection {
 
 export function registerPowerShellRuntime(context: ExtensionContext): string | undefined {
   const active = context.globalState.get<RuntimeSelection>(selectionKey);
-  const defaultExecutable = process.env.POWERSHELL_LSP_PWSH;
+  const defaultExecutable = process.env.POW_PWSH;
   const storage = join(context.globalStorageUri.fsPath, "powershell");
-  const status = languages.createLanguageStatusItem("powershellLsp.runtime", "powershell");
+  const status = languages.createLanguageStatusItem("pow.runtime", "powershell");
   status.name = "Pow PowerShell runtime";
   status.text = active?.label ?? "PowerShell (Default)";
   status.detail = active?.executable ?? defaultExecutable ?? "pwsh on PATH";

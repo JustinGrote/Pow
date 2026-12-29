@@ -5,7 +5,7 @@ describe('PowerShell shared terminal opt-in', function()
   local root = '/local/workspace'
   local state = '/local/state/nvim'
   local file = root .. '/script.ps1'
-  local server = '/local/bin/powershell-lsp'
+  local server = '/local/bin/pow'
   local pwsh = '/local/bin/pwsh'
   local real_file
 
@@ -16,7 +16,7 @@ describe('PowerShell shared terminal opt-in', function()
       initialized = true,
       root_dir = root,
       workspace_folders = { { uri = 'file://' .. root } },
-      config = { cmd = { 'powershell-lsp' } },
+      config = { cmd = { 'pow' } },
       is_stopped = function() return false end,
     }
     _G.vim = {
@@ -25,7 +25,7 @@ describe('PowerShell shared terminal opt-in', function()
       env = {},
       fn = {
         has = function() return 1 end,
-        exepath = function(cmd) return cmd == 'powershell-lsp' and server or pwsh end,
+        exepath = function(cmd) return cmd == 'pow' and server or pwsh end,
         stdpath = function() return state end,
         jobstart = function() error('must not start a child') end,
       },
@@ -60,7 +60,7 @@ describe('PowerShell shared terminal opt-in', function()
     assert.has_error(terminal.open, 'This script must belong to a local PowerShell LSP workspace with one root')
     real_file = file
     client.config.cmd = function() end
-    assert.has_error(terminal.open, 'The shared terminal requires the local powershell-lsp executable')
+    assert.has_error(terminal.open, 'The shared terminal requires the local pow executable')
     assert.is_nil(prompted)
   end)
 

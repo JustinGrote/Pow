@@ -8,21 +8,21 @@ Use the .NET SDK selected by `global.json`, PowerShell 7.4+, Pester 5.7.1, Bun 1
 
 ```sh
 dotnet publish src/PowerShellLsp -c Release -o artifacts/server '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
-dotnet publish src/DebugWorker -c Release -o artifacts/server/module/lib '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
-export POWERSHELL_LSP_TEST_SERVER="$PWD/artifacts/server/powershell-lsp"
+dotnet publish src/Pow -c Release -o artifacts/server/module/lib '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
+export POW_TEST_SERVER="$PWD/artifacts/server/pow"
 dotnet test tests/PowerShellLsp.Tests '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
 pwsh -NoProfile -Command 'Invoke-Pester -Configuration @{ Run = @{ Path = "./tests/PowerShellLsp.Module.Tests.ps1"; Exit = $true } }'
 
 bun install --frozen-lockfile --ignore-scripts
 bun run --cwd editors/vscode build
-export POWERSHELL_LSP_SERVER="$POWERSHELL_LSP_TEST_SERVER"
+export POW_SERVER="$POW_TEST_SERVER"
 bun run --cwd editors/vscode test:acceptance
 bun run --cwd docs build
 ```
 
-On Windows, use the `.exe` path and set environment variables with `$env:`. Keep `module/` next to the executable. `POWERSHELL_LSP_PWSH` optionally sets the path to the PowerShell executable.
+On Windows, use the `.exe` path and set environment variables with `$env:`. Keep `module/` next to the executable. `POW_PWSH` optionally sets the path to the PowerShell executable.
 
-The VS Code tests use Mocha through `@vscode/test-cli`. To run or debug them from the [Extension Test Runner](https://marketplace.visualstudio.com/items?itemName=ms-vscode.extension-test-runner), build the extension and open [editors/vscode](editors/vscode) in VS Code with `POWERSHELL_LSP_SERVER` set. Select the trusted, restricted, or workspace-diagnostics profile in the Testing view, or use **Test: Run Test at Cursor** or **Test: Debug Test at Cursor** from the TypeScript test file. The CLI runs all profiles by default and fails if a selected profile runs no tests. If the test bundles are missing, build the extension before running acceptance.
+The VS Code tests use Mocha through `@vscode/test-cli`. To run or debug them from the [Extension Test Runner](https://marketplace.visualstudio.com/items?itemName=ms-vscode.extension-test-runner), build the extension and open [editors/vscode](editors/vscode) in VS Code with `POW_SERVER` set. Select the trusted, restricted, or workspace-diagnostics profile in the Testing view, or use **Test: Run Test at Cursor** or **Test: Debug Test at Cursor** from the TypeScript test file. The CLI runs all profiles by default and fails if a selected profile runs no tests. If the test bundles are missing, build the extension before running acceptance.
 
 The test host clears the standard GitHub CLI token variables. Avoid verbose VS Code launch logs in a shell with other credentials; Electron can log its startup environment.
 
@@ -30,19 +30,19 @@ For Fleet or subagent runs, see [parallel worktree testing](AGENTS.md#test-in-pa
 
 ### Install and verify the VS Code extension
 
-After publishing the native host and worker, run `pwsh -NoProfile -File scripts/Build-VSCodeExtension.ps1` on the target platform. Install the resulting VSIX from `artifacts/vscode` with **Extensions: Install from VSIX**. The VSIX includes the native server and module; only `pwsh` must already be on the extension host's `PATH`.
+After publishing the native host and binary PowerShell module, run `pwsh -NoProfile -File scripts/Build-VSCodeExtension.ps1` on the target platform. Install the resulting VSIX from `artifacts/vscode` with **Extensions: Install from VSIX**. The VSIX includes the native server and module; only `pwsh` must already be on the extension host's `PATH`.
 
-To run the same Mocha suite against the installed package, unset `POWERSHELL_LSP_SERVER` and set `POWERSHELL_LSP_TEST_VSIX` to the absolute VSIX path before running `bun run --cwd editors/vscode test:acceptance`. The runner installs the VSIX into its test profile rather than loading the workspace copy of the extension.
+To run the same Mocha suite against the installed package, unset `POW_SERVER` and set `POW_TEST_VSIX` to the absolute VSIX path before running `bun run --cwd editors/vscode test:acceptance`. The runner installs the VSIX into its test profile rather than loading the workspace copy of the extension.
 
 The GitHub Actions workflow builds the native host and VSIX on Linux, macOS, and Windows. Each runner tests PowerShell 7.4.22 and 7.7.1 with VS Code 1.151.1, and names the uploaded VSIX and compiler diagnostics by runner and runtime version. It verifies the official PowerShell archive before using it. The workflow can also be started manually with **Run workflow**.
 
 The [CI workflow](.github/workflows/ci.yml) builds and tests the installed package on Linux, macOS, and Windows runners and uploads the VSIX after the tests pass. It can also be started manually from the Actions tab. Compiler diagnostics are uploaded separately as SARIF 2.1, including when a build fails.
 
-In a trusted workspace, run **PowerShell LSP: Open Shared Terminal** to opt into live completion or attach the debugger to the same runspace. See the [VS Code extension guide](editors/vscode/README.md) for setup, profile settings, and limits.
+In a trusted workspace, run **Pow: Open Shared Terminal** to opt into live completion or attach the debugger to the same runspace. See the [VS Code extension guide](editors/vscode/README.md) for setup, profile settings, and limits.
 
 ### Opt into workspace diagnostics
 
-Set `"powershellLsp.workspaceDiagnostics": true` in VS Code and reload the window. By default, syntax diagnostics are limited to open buffers. With this setting enabled, the Problems view can also show syntax errors in unopened PowerShell files. For other LSP clients, send `"initializationOptions": { "workspaceDiagnostics": true }` on `initialize` and restart the client after changing it. The client must advertise `textDocument.diagnostic` and `workspace.diagnostics` and send `workspace/diagnostic` requests.
+Set `"pow.workspaceDiagnostics": true` in VS Code and reload the window. By default, syntax diagnostics are limited to open buffers. With this setting enabled, the Problems view can also show syntax errors in unopened PowerShell files. For other LSP clients, send `"initializationOptions": { "workspaceDiagnostics": true }` on `initialize` and restart the client after changing it. The client must advertise `textDocument.diagnostic` and `workspace.diagnostics` and send `workspace/diagnostic` requests.
 
 The server scans only in response to that request. It uses unsaved workspace buffers in preference to disk, skips symlinks for disk analysis, and shares the workspace search scan limits (up to 512 files, 256 KiB per file, 8 MiB total). It does not import referenced modules, run scripts, or run analyzer rules.
 
@@ -56,7 +56,7 @@ To debug in that same runspace, load `nvim-dap`, set a breakpoint in a saved scr
 
 Run `:PowerShellLspTerminal` again from the workspace to show the existing terminal. Type `exit` in the terminal, wipe its buffer, or run `:trust ++remove /path/to/workspace` to close it. Changes to Neovim's trust database or LSP detach from the buffer that opted in also close the terminal and restore static completion; the editor does not re-prompt or restart it automatically.
 
-With `POWERSHELL_LSP_SERVER` set as above and `NVIM_DAP_PATH` pointing to your `nvim-dap` checkout, run the headless tests from the repository root. The shared terminal test uses isolated Neovim state and is verified with Neovim 0.13 and `nvim-dap` 0.10.0 on Linux.
+With `POW_SERVER` set as above and `NVIM_DAP_PATH` pointing to your `nvim-dap` checkout, run the headless tests from the repository root. The shared terminal test uses isolated Neovim state and is verified with Neovim 0.13 and `nvim-dap` 0.10.0 on Linux.
 
 ```sh
 nvim --headless -u NONE -l editors/neovim/test/static.lua
@@ -74,7 +74,7 @@ busted --lpath='./editors/neovim/lua/?.lua;./editors/neovim/lua/?/init.lua' edit
 
 Build the extension package on Linux x64 with `pwsh -NoProfile -File scripts/Build-ZedExtension.ps1`. It compiles the C# Native AOT WASI component for Zed's stable 0.6.0 extension ABI and builds a pinned PowerShell grammar. The package is separate from the native host and module built above.
 
-Copy the contents of `artifacts/zed-extension` into `extensions/installed/native-powershell-lsp` under your Zed data directory, or under a fresh directory passed to `zed --user-data-dir`. Start Zed 1.33 with the native executable's directory on its `PATH`; retain the adjacent `module/` and keep `pwsh` on `PATH`. Trust the workspace if you want Zed to start the language server and debugger. Do not install the community PowerShell extension alongside this one, since both register the same language.
+Copy the contents of `artifacts/zed-extension` into `extensions/installed/pow` under your Zed data directory, or under a fresh directory passed to `zed --user-data-dir`. Start Zed 1.33 with the native executable's directory on its `PATH`; retain the adjacent `module/` and keep `pwsh` on `PATH`. Trust the workspace if you want Zed to start the language server and debugger. Do not install the community PowerShell extension alongside this one, since both register the same language.
 
 For standalone debugging, add a scenario to `.zed/debug.json`:
 
@@ -82,14 +82,14 @@ For standalone debugging, add a scenario to `.zed/debug.json`:
 [
   {
     "label": "Debug PowerShell script",
-    "adapter": "powershell-lsp",
+    "adapter": "pow",
     "request": "launch",
     "script": "$ZED_WORKTREE_ROOT/example.ps1"
   }
 ]
 ```
 
-Set a line breakpoint in the saved script, then select the scenario with **debugger: start**. The extension runs the same native binary as a DAP adapter. The generic new-process dialog and attach are not supported. The Linux smoke driver is `bash editors/zed/test/smoke.sh artifacts/zed-extension artifacts/server/powershell-lsp`; it requires Zed, `xvfb-run`, `xdotool`, and a Vulkan driver. This flow is verified with Zed 1.33.0 on Linux.
+Set a line breakpoint in the saved script, then select the scenario with **debugger: start**. The extension runs the same native binary as a DAP adapter. The generic new-process dialog and attach are not supported. The Linux smoke driver is `bash editors/zed/test/smoke.sh artifacts/zed-extension artifacts/server/pow`; it requires Zed, `xvfb-run`, `xdotool`, and a Vulkan driver. This flow is verified with Zed 1.33.0 on Linux.
 
 ## Measure initialization
 
@@ -97,7 +97,7 @@ Download and unpack a pinned [PSES release](https://github.com/PowerShell/PowerS
 
 ```sh
 pwsh -NoProfile -File scripts/Measure-Initialization.ps1 \
-  -ServerPath artifacts/server/powershell-lsp \
+  -ServerPath artifacts/server/pow \
   -PsesStartScript /path/to/PowerShellEditorServices/Start-EditorServices.ps1 \
   -OutlineFixture tests/fixtures/benchmark.ps1
 ```
@@ -112,18 +112,18 @@ For a standalone debugger comparison, combine `-StandaloneDebug`, `-PsesStartScr
 
 For an editor-independent shared-terminal comparison on Linux with `tmux`, use `-SharedTerminal -PsesStartScript /path/to/PowerShellEditorServices/Start-EditorServices.ps1 -Iterations 20` as a separate scenario. Both targets must accept a real terminal command, complete the variable defined by it, hit the same saved-script breakpoint when run from the terminal, and return the same value through Watch. Use the same `-PowerShellPath` for both. The harness uses fresh private sessions without profiles and does not measure editor activation, resume, or detach.
 
-On Linux with Python 3, run `pwsh -NoProfile -File scripts/Measure-Initialization.ps1 -ServerPath artifacts/server/powershell-lsp -ObsoleteWork -Iterations 20` as a separate scenario. It holds a warmed worker's real outline reply and measures how quickly cancellation with numeric and string request IDs returns `RequestCancelled`, without losing that analysis for another request. It also measures recovery after 16 incremental edits, verifying that the obsolete outline and workspace search report `ContentModified`. The recovery timing includes the controlled release of the obsolete reply; it is not ordinary typing latency.
+On Linux with Python 3, run `pwsh -NoProfile -File scripts/Measure-Initialization.ps1 -ServerPath artifacts/server/pow -ObsoleteWork -Iterations 20` as a separate scenario. It holds a warmed worker's real outline reply and measures how quickly cancellation with numeric and string request IDs returns `RequestCancelled`, without losing that analysis for another request. It also measures recovery after 16 incremental edits, verifying that the obsolete outline and workspace search report `ContentModified`. The recovery timing includes the controlled release of the obsolete reply; it is not ordinary typing latency.
 
-On Linux with readable `/proc` process statistics, run `pwsh -NoProfile -File scripts/Measure-Initialization.ps1 -ServerPath artifacts/server/powershell-lsp -LinuxResources -Iterations 5 -ResourceRounds 60` for a JSON report. It measures CPU time and proportional set size (PSS) for the server and its descendants while idle and during paced edits to a 128-function buffer. The reported peak is the highest sampled PSS, not a memory high-water mark. The client and editor are not counted.
+On Linux with readable `/proc` process statistics, run `pwsh -NoProfile -File scripts/Measure-Initialization.ps1 -ServerPath artifacts/server/pow -LinuxResources -Iterations 5 -ResourceRounds 60` for a JSON report. It measures CPU time and proportional set size (PSS) for the server and its descendants while idle and during paced edits to a 128-function buffer. The reported peak is the highest sampled PSS, not a memory high-water mark. The client and editor are not counted.
 
 Add `-CgroupPeak` on Linux with a systemd user manager and the cgroup v2 memory controller to also report `CgroupMemoryPeakBytes`. Each run puts only the server and its descendants in a fresh user scope, and measures the kernel-accounted high-water mark from launch through the measured workload, before shutdown. It includes memory charged to the scope, such as file cache and kernel memory; shared pages charged elsewhere are not counted. This is not a PSS peak. If a launcher such as Snap moves the worker to another scope, pass the actual PowerShell binary with `-PowerShellPath`.
 
 To measure the user-visible first diagnostic in VS Code, run the lazy-open acceptance test against the installed package in a fresh Extension Development Host for each sample. On Linux, after building the VSIX:
 
 ```sh
-unset POWERSHELL_LSP_SERVER
-export POWERSHELL_LSP_TEST_VSIX="$PWD/artifacts/vscode/native-powershell-lsp-0.1.0-linux-x64.vsix"
-export POWERSHELL_LSP_TEST_TIMINGS=1
+unset POW_SERVER
+export POW_TEST_VSIX="$PWD/artifacts/vscode/pow-0.1.0-linux-x64.vsix"
+export POW_TEST_TIMINGS=1
 xvfb-run -a bun run --cwd editors/vscode test:acceptance --label trusted --fgrep "opens lazily"
 ```
 

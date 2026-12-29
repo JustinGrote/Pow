@@ -19,7 +19,8 @@ public static class EditorProtocol
     private static readonly MessagePackSerializer Serializer = new();
 
     public static bool IsPipeName(string? name) =>
-        DebugProtocol.IsGuidPipeName(name, "pow-ed-") || DebugProtocol.IsGuidPipeName(name, "pow-lsp-editor-");
+        DebugProtocol.IsGuidPipeName(name, "pow-e-") || DebugProtocol.IsGuidPipeName(name, "pow-ed-") ||
+        DebugProtocol.IsGuidPipeName(name, "pow-lsp-editor-");
 
     public static Task SendAsync(Stream pipe, OpenFileRequest request, CancellationToken token) =>
         AnalysisProtocol.WriteFrameAsync(pipe, Serializer.Serialize(request), token, MaximumFrameLength);

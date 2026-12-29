@@ -2,17 +2,17 @@ local M = {}
 
 function M.setup_dap()
   local dap = require('dap')
-  if dap.adapters['powershell-lsp'] then
+  if dap.adapters['pow'] then
     return
   end
-  dap.adapters['powershell-lsp'] = {
+  dap.adapters['pow'] = {
     type = 'executable',
-    command = vim.env.POWERSHELL_LSP_SERVER or 'powershell-lsp',
+    command = vim.env.POW_SERVER or 'pow',
     args = { 'dap' },
   }
   dap.configurations.ps1 = dap.configurations.ps1 or {}
   table.insert(dap.configurations.ps1, {
-    type = 'powershell-lsp',
+    type = 'pow',
     request = 'launch',
     name = 'Debug PowerShell script',
     script = '${file}',

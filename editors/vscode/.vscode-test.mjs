@@ -2,9 +2,9 @@ import { mkdirSync, rmdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "@vscode/test-cli";
 
-const vsix = process.env.POWERSHELL_LSP_TEST_VSIX;
-if (vsix && process.env.POWERSHELL_LSP_SERVER) {
-  throw new Error("Unset POWERSHELL_LSP_SERVER when testing the installed VSIX.");
+const vsix = process.env.POW_TEST_VSIX;
+if (vsix && process.env.POW_SERVER) {
+  throw new Error("Unset POW_SERVER when testing the installed VSIX.");
 }
 
 // On Windows the editor holds the workspace folder open until it exits.

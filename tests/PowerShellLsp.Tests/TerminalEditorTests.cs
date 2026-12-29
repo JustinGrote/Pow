@@ -134,7 +134,7 @@ public sealed class TerminalEditorTests
     private static (EditorSessionParams, byte[]) Session()
     {
         byte[] token = RandomNumberGenerator.GetBytes(32);
-        return (new($"pow-ed-{Guid.NewGuid():N}", Convert.ToHexString(SHA256.HashData(token))), token);
+        return (new($"pow-e-{Guid.NewGuid():N}", Convert.ToHexString(SHA256.HashData(token))), token);
     }
 
     private static NamedPipeClientStream Client(EditorSessionParams session) =>

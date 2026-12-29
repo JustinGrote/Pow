@@ -37,7 +37,7 @@ public static class DebugProtocol
         name.All(static character => char.IsAsciiLetterOrDigit(character) || character is '_' or '-');
 
     public static bool IsTerminalPipeName(string? name) =>
-        IsGuidPipeName(name, "pow-dap-") || IsGuidPipeName(name, "pow-lsp-dap-");
+        IsGuidPipeName(name, "pow-d-") || IsGuidPipeName(name, "pow-dap-") || IsGuidPipeName(name, "pow-lsp-dap-");
 
     internal static bool IsGuidPipeName(string? name, string prefix) =>
         name?.Length == prefix.Length + 32 && name.StartsWith(prefix, StringComparison.Ordinal) &&

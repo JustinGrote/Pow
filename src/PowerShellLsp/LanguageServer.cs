@@ -119,7 +119,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
             ExecuteCommandProvider: commands.Length > 0 ? new(commands) : null,
             InlineCompletionProvider: inlineCompletions ? true : null,
             InlineValueProvider: inlineValues ? true : null),
-            new("PowerShell LSP"));
+            new("Pow"));
     }
 
     [JsonRpcMethod("initialized", UseSingleObjectParameterDeserialization = true)]
@@ -233,7 +233,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
     private static Diagnostic[] GetDiagnostics(TextSnapshot document, AnalysisResponse result, bool markupMessages) =>
         result.Diagnostics.Select(d => d.Code == AnalysisProtocol.StaticParseDeferredCode
             ? new Diagnostic(document.Range(d.Start, d.End), d.Code, markupMessages ? StaticParseDeferredMarkup : d.Message,
-                Severity: 3, Source: "PowerShell LSP")
+                Severity: 3, Source: "Pow")
             : new Diagnostic(document.Range(d.Start, d.End), d.Code, d.Message)).ToArray();
 
     private async ValueTask<WorkDoneProgress> BeginWorkDoneProgressAsync(JsonElement token, string title)

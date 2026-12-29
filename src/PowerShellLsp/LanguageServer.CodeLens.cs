@@ -2,7 +2,7 @@ using StreamJsonRpc;
 
 internal sealed partial class LanguageServer
 {
-    private const string ShowFirstCall = "powershellLsp.showFirstCall";
+    private const string ShowFirstCall = "pow.showFirstCall";
     private const int MaxCodeLenses = 256;
 
     [JsonRpcMethod("textDocument/codeLens", UseSingleObjectParameterDeserialization = true)]

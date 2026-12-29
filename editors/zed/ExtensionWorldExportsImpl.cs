@@ -38,7 +38,7 @@ internal sealed class ExtensionWorldExportsImpl : IExtensionWorldExports
     }
 
     private static string FindServer(Worktree worktree) =>
-        worktree.Which("powershell-lsp") ?? throw new WitException<string>("Put powershell-lsp on Zed's PATH.", 0);
+        worktree.Which("pow") ?? throw new WitException<string>("Put pow on Zed's PATH.", 0);
 
     private static WitException<string> Unsupported() => new("Not provided by the PowerShell extension.", 0);
 

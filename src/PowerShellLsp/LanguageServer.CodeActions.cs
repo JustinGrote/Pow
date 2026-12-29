@@ -5,7 +5,7 @@ internal sealed partial class LanguageServer
 {
     private const string QuickFixKind = "quickfix";
     private const string AddHelpKind = "refactor.rewrite";
-    private const string ShowCommentHelpDocumentation = "powershellLsp.showCommentBasedHelpDocumentation";
+    private const string ShowCommentHelpDocumentation = "pow.showCommentBasedHelpDocumentation";
     private bool codeActions;
     private bool commentHelpDocumentation;
     private bool snippetEdits;

@@ -1,51 +1,51 @@
 {
-  "name": "native-powershell-lsp",
-  "displayName": "PowerShell LSP",
+  "name": "pow",
+  "displayName": "Pow",
   "description": "PowerShell language support backed by a lightweight native server.",
-  "publisher": "powershell-lsp",
+  "publisher": "pow",
   "version": "0.1.0",
   "private": true,
   "engines": { "vscode": "^1.105.0" },
   "categories": ["Programming Languages"],
   "files": ["dist", "server", "README.md"],
   "main": "./dist/extension.cjs",
-  "activationEvents": ["onLanguage:powershell", "onDebugResolve:powershell-lsp"],
+  "activationEvents": ["onLanguage:powershell", "onDebugResolve:pow"],
   "capabilities": {
     "untrustedWorkspaces": { "supported": true }
   },
   "contributes": {
     "commands": [
       {
-        "command": "powershellLsp.installPowerShell",
+        "command": "pow.installPowerShell",
         "title": "Install PowerShell",
         "category": "Pow"
       },
       {
-        "command": "powershellLsp.selectPowerShell",
+        "command": "pow.selectPowerShell",
         "title": "Select PowerShell",
         "category": "Pow"
       },
       {
-        "command": "powershellLsp.openSession",
-        "title": "PowerShell LSP: Open Shared Terminal",
+        "command": "pow.openSession",
+        "title": "Pow: Open Shared Terminal",
         "enablement": "isWorkspaceTrusted"
       }
     ],
     "configuration": {
-      "title": "PowerShell LSP",
+      "title": "Pow",
       "properties": {
-        "powershellLsp.workspaceDiagnostics": {
+        "pow.workspaceDiagnostics": {
           "type": "boolean",
           "default": false,
           "scope": "window",
           "description": "Show static PowerShell diagnostics for eligible workspace files, including closed files. Reload the window after changing this setting."
         },
-        "powershellLsp.enableIsolatedCompletion": {
+        "pow.enableIsolatedCompletion": {
           "type": "boolean",
           "default": true,
           "description": "Use PowerShell's completion API in a separate process in trusted workspaces when no shared terminal is open."
         },
-        "powershellLsp.loadTerminalProfiles": {
+        "pow.loadTerminalProfiles": {
           "type": "boolean",
           "default": true,
           "description": "Load PowerShell profiles when starting a shared terminal in a trusted workspace."
@@ -54,8 +54,8 @@
     },
     "debuggers": [
       {
-        "type": "powershell-lsp",
-        "label": "PowerShell LSP",
+        "type": "pow",
+        "label": "Pow",
         "languages": ["powershell"],
         "configurationAttributes": {
           "attach": {
@@ -77,8 +77,8 @@
           }
         },
         "initialConfigurations": [
-          { "type": "powershell-lsp", "request": "launch", "name": "Debug PowerShell Script", "script": "${file}" },
-          { "type": "powershell-lsp", "request": "attach", "name": "Attach to PowerShell Shared Terminal" }
+          { "type": "pow", "request": "launch", "name": "Debug PowerShell Script", "script": "${file}" },
+          { "type": "pow", "request": "attach", "name": "Attach to PowerShell Shared Terminal" }
         ]
       }
     ],
