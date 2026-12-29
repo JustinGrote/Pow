@@ -4,7 +4,7 @@ An early PowerShell 7.4+ language server with a C# Native AOT host and a lazily 
 
 ## Build and test
 
-Use the .NET SDK selected by `global.json`, PowerShell 7.4+, Pester 5.7.1, Bun 1.5.0, and the [.NET Native AOT prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites) for your platform. Bun installs dependencies from `bun.lock` and runs TypeScript, Vite, Astro, VSIX packaging, and the VS Code Test CLI; no separate Node.js installation is needed for these commands. The extension and its Mocha tests still run in VS Code's own Node.js extension host. On Linux, the obsolete-request flow test uses Python 3; run the VS Code test command under `xvfb-run` if there is no display.
+Use the .NET SDK selected by `global.json`, PowerShell 7.4+, Pester 6.3.0, Bun 1.5.0, and the [.NET Native AOT prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites) for your platform. Bun installs dependencies from `bun.lock` and runs TypeScript, Vite, Astro, VSIX packaging, and the VS Code Test CLI; no separate Node.js installation is needed for these commands. The extension and its Mocha tests still run in VS Code's own Node.js extension host. On Linux, the obsolete-request flow test uses Python 3; run the VS Code test command under `xvfb-run` if there is no display.
 
 ```sh
 dotnet publish src/PowerShellLsp -c Release -o artifacts/server '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
@@ -34,9 +34,9 @@ After publishing the native host and binary PowerShell module, run `pwsh -NoProf
 
 To run the same Mocha suite against the installed package, unset `POW_SERVER` and set `POW_TEST_VSIX` to the absolute VSIX path before running `bun run --cwd editors/vscode test:acceptance`. The runner installs the VSIX into its test profile rather than loading the workspace copy of the extension.
 
-The GitHub Actions workflow builds the native host and VSIX on Linux, macOS, and Windows. Each runner tests PowerShell 7.4.22 and 7.7.1 with VS Code 1.151.1, and names the uploaded VSIX and compiler diagnostics by runner and runtime version. It verifies the official PowerShell archive before using it. The workflow can also be started manually with **Run workflow**.
+The GitHub Actions workflow builds the native host and VSIX on Linux, macOS, and Windows. Each runner tests PowerShell 7.4.22 and 7.7.1 with VS Code 1.151.1. Only the PowerShell 7.7.1 runs upload the VSIX, named by runner and runtime version. It verifies the official PowerShell archive before using it. The workflow can also be started manually with **Run workflow**.
 
-The [CI workflow](.github/workflows/ci.yml) builds and tests the installed package on Linux, macOS, and Windows runners and uploads the VSIX after the tests pass. It can also be started manually from the Actions tab. Compiler diagnostics are uploaded separately as SARIF 2.1, including when a build fails.
+The [CI workflow](.github/workflows/ci.yml) builds and tests the installed package on Linux, macOS, and Windows runners and uploads the VSIX after the tests pass. It can also be started manually from the Actions tab.
 
 In a trusted workspace, run **Pow: Open Shared Terminal** to opt into live completion or attach the debugger to the same runspace. See the [VS Code extension guide](editors/vscode/README.md) for setup, profile settings, and limits.
 

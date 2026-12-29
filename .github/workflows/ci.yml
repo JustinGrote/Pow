@@ -97,12 +97,12 @@ jobs:
       - name: Run PowerShell unit tests
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $package = Join-Path $env:RUNNER_TEMP 'Pester.5.7.1.nupkg'
-          $module = Join-Path $env:RUNNER_TEMP 'Pester.5.7.1'
-          Invoke-WebRequest https://cdn.powershellgallery.com/packages/pester.5.7.1.nupkg -OutFile $package
+          $package = Join-Path $env:RUNNER_TEMP 'Pester.6.3.0.nupkg'
+          $module = Join-Path $env:RUNNER_TEMP 'Pester.6.3.0'
+          Invoke-WebRequest https://cdn.powershellgallery.com/packages/pester.6.3.0.nupkg -OutFile $package
           [IO.Compression.ZipFile]::ExtractToDirectory($package, $module)
           & $env:POW_PWSH -NoProfile -Command {
-            $module = Join-Path $env:RUNNER_TEMP 'Pester.5.7.1'
+            $module = Join-Path $env:RUNNER_TEMP 'Pester.6.3.0'
             Import-Module (Join-Path $module 'Pester.psd1') -ErrorAction Stop
             Invoke-Pester -Configuration @{ Run = @{ Path = './tests/PowerShellLsp.Module.Tests.ps1'; Exit = $true } }
           }
@@ -117,18 +117,10 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $env:POW_TEST_VSIX = (Resolve-Path ./artifacts/vscode/*.vsix).Path
           pwsh -NoProfile -File scripts/Test-Worktree.ps1 -Suite VSCode -CodeVersion 1.151.1
-      - uses: actions/upload-artifact@v7
+      - if: matrix.powershell.version == '7.7.1'
+        uses: actions/upload-artifact@v7
         with:
           name: vscode-${{ matrix.os }}-pwsh-${{ matrix.powershell.version }}
           path: artifacts/vscode/*.vsix
           archive: false
           if-no-files-found: error
-      - name: Preserve compiler diagnostics
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: build-sarif-${{ matrix.os }}-pwsh-${{ matrix.powershell.version }}
-          path: |
-            src/**/build-errors.sarif
-            tests/**/build-errors.sarif
-          if-no-files-found: ignore

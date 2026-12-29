@@ -62,7 +62,7 @@ try {
             $testArgs = if ($Filter) { '--filter', $Filter }
             dotnet test tests/PowerShellLsp.Tests --no-restore $sarif @testArgs
             if (-not $Filter) {
-                Import-Module Pester -RequiredVersion 5.7.1
+                Import-Module Pester -RequiredVersion 6.3.0
                 $result = Invoke-Pester -Configuration @{ Run = @{ Path = './tests/PowerShellLsp.Module.Tests.ps1'; PassThru = $true } }
                 if ($result.Result -ne 'Passed') { throw "Pester result: $($result.Result)." }
             }
