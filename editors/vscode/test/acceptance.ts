@@ -4,11 +4,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { CodeActionKind, commands, debug, DiagnosticSeverity, DocumentHighlightKind, extensions, FoldingRangeKind, FunctionBreakpoint, languages, Location, Position, Range, Selection, SourceBreakpoint, SymbolKind, Uri, window, workspace, WorkspaceEdit } from "vscode";
-import type { CallHierarchyIncomingCall, CallHierarchyItem, CallHierarchyOutgoingCall, CodeAction, CodeLens, CompletionList, DebugSession, DocumentHighlight, DocumentLink, DocumentSymbol, FoldingRange, InlineValue, InlayHint, SemanticTokens, SemanticTokensLegend, SignatureHelp, SymbolInformation, Terminal, TextEdit, TypeHierarchyItem } from "vscode";
+import type { CallHierarchyIncomingCall, CallHierarchyItem, CallHierarchyOutgoingCall, CodeAction, CodeLens, CompletionList, DebugSession, DocumentHighlight, DocumentLink, DocumentSymbol, FoldingRange, InlineValue, InlayHint, QuickPickItem, SemanticTokens, SemanticTokensLegend, SignatureHelp, SymbolInformation, Terminal, TextEdit, TypeHierarchyItem } from "vscode";
 import { matchesOpenDocumentVersions } from "../src/fileRename.js";
 import { downloadedPowerShell, installPowerShellRelease, listPowerShellReleases } from "../src/powerShellReleases.js";
 import { diagnosticsWhen } from "./diagnostics.js";
@@ -169,6 +169,107 @@ suite("PowerShell in VS Code", () => {
       assert.deepEqual(await readdir(storage), [preview]);
     } finally {
       globalThis.fetch = fetch;
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  test("installs and switches runtimes without reloading open PowerShell editors", async function () {
+    // The test wraps pwsh with a POSIX script and stubs the development extension's picker.
+    if (process.platform === "win32" || process.env.POW_TEST_VSIX) this.skip();
+    const scratch = await mkdtemp(join(tmpdir(), "pow-switch-"));
+    const fetch = globalThis.fetch;
+    const showQuickPick = window.showQuickPick;
+    const configuration = workspace.getConfiguration("pow");
+    const profiles = configuration.inspect<boolean>("loadTerminalProfiles")?.globalValue;
+    const version = `7.99.${Date.now()}`;
+    const archive = `powershell-${version}-${process.platform === "darwin" ? "osx" : "linux"}-${process.arch}.tar.gz`;
+    const launches = join(scratch, "launches");
+    const shellLiteral = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+    let choice = "Stable";
+    let installedDirectory: string | undefined;
+    let original: Terminal | undefined;
+    let replacement: Terminal | undefined;
+    let restored: Terminal | undefined;
+    try {
+      await configuration.update("loadTerminalProfiles", false, true);
+      const { stdout } = await promisify(execFile)(process.env.POW_PWSH ?? "pwsh", [
+        "-NoProfile", "-Command", "[Environment]::ProcessPath",
+      ]);
+      await writeFile(join(scratch, "pwsh"), "#!/bin/sh\n" +
+        `printf '%s\\n' "$@" >> ${shellLiteral(launches)}\nexec ${shellLiteral(stdout.trim())} "$@"\n`, { mode: 0o755 });
+      await promisify(execFile)("tar", ["-acf", archive, "pwsh"], { cwd: scratch });
+      const bytes = await readFile(join(scratch, archive));
+      const digest = createHash("sha256").update(bytes).digest("hex");
+      globalThis.fetch = async input => {
+        const url = new URL(String(input));
+        if (url.hostname === "raw.githubusercontent.com") return Response.json({ StableReleaseTag: `v${version}` });
+        if (url.hostname === "api.github.com") return Response.json([{
+          tag_name: `v${version}`, draft: false, prerelease: false,
+          assets: [{ name: archive, state: "uploaded", digest: `sha256:${digest}` }],
+        }]);
+        assert.equal(url.href, `https://github.com/PowerShell/PowerShell/releases/download/v${version}/${archive}`);
+        return new Response(new Uint8Array(bytes));
+      };
+      Object.defineProperty(window, "showQuickPick", {
+        value: async (items: readonly QuickPickItem[]) => {
+          const item = items.find(item => item.label === choice);
+          assert.ok(item, `Missing runtime picker item: ${choice}`);
+          const installed = items.find(item => item.label === `PowerShell ${version}` && item.detail);
+          if (installed?.detail) installedDirectory = dirname(installed.detail);
+          return item;
+        },
+      });
+
+      const document = await workspace.openTextDocument({
+        language: "powershell", content: "function BeforeSwitch {}\nWrite-Outp\n",
+      });
+      const editor = await window.showTextDocument(document);
+      original = await commands.executeCommand<Terminal>("pow.openSession");
+      assert.ok(original);
+      const terminalsBeforeInstall = new Set(window.terminals);
+      await commands.executeCommand("pow.installPowerShell");
+      await eventually(() => {
+        replacement = window.terminals.find(terminal => terminal.name === "Pow" && !terminalsBeforeInstall.has(terminal));
+        return replacement !== undefined && !window.terminals.includes(original!);
+      }, "Installing PowerShell did not automatically replace the shared terminal");
+
+      assert.ok(await editor.edit(edit => edit.replace(new Range(0, 9, 0, 21), "AfterSwitch")));
+      await eventually(async () => {
+        const symbols = await commands.executeCommand<DocumentSymbol[]>(
+          "vscode.executeDocumentSymbolProvider", document.uri,
+        );
+        return symbols?.some(symbol => symbol.name === "AfterSwitch") ?? false;
+      }, "The restarted language client did not analyze the existing unsaved editor");
+      await eventually(async () => {
+        const completion = await commands.executeCommand<CompletionList>(
+          "vscode.executeCompletionItemProvider", document.uri, new Position(1, 10),
+        );
+        return completion?.items.some(item => item.label === "Write-Output" && item.detail === "PowerShell session") ?? false;
+      }, "The replacement terminal was not registered for live completion");
+      assert.match(await readFile(launches, "utf8"), /Start-StaticWorker/);
+      assert.match(await readFile(launches, "utf8"), /Start-TerminalSession/);
+
+      choice = "PowerShell (Default)";
+      const terminalsBeforeSelect = new Set(window.terminals);
+      await commands.executeCommand("pow.selectPowerShell");
+      await eventually(() => {
+        restored = window.terminals.find(terminal => terminal.name === "Pow" && !terminalsBeforeSelect.has(terminal));
+        return restored !== undefined && !window.terminals.includes(replacement!);
+      }, "Selecting PowerShell (Default) did not restart the shared terminal");
+      assert.ok(restored);
+      assert.ok("shellPath" in restored.creationOptions);
+      assert.equal(restored.creationOptions.shellPath, process.env.POW_PWSH ?? "pwsh");
+    } finally {
+      original?.dispose();
+      replacement?.dispose();
+      restored?.dispose();
+      choice = "PowerShell (Default)";
+      await commands.executeCommand("pow.selectPowerShell");
+      Object.defineProperty(window, "showQuickPick", { value: showQuickPick });
+      globalThis.fetch = fetch;
+      await configuration.update("loadTerminalProfiles", profiles, true);
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+      if (installedDirectory) await rm(installedDirectory, { recursive: true, force: true });
       await rm(scratch, { recursive: true, force: true });
     }
   });

@@ -6,8 +6,9 @@ import type { LanguageClient } from "vscode-languageclient/node";
 import { matchesOpenDocumentVersions } from "./fileRename.js";
 import { registerPowerShellRuntime } from "./powerShellRuntime.js";
 
-let client: LanguageClient | undefined;
+let connection: { client: LanguageClient; dispose(): Promise<void> } | undefined;
 let starting: Promise<void> | undefined;
+let restarting: Promise<void> | undefined;
 let session: {
   terminal: Terminal;
   pipeName: string;
@@ -18,16 +19,39 @@ let session: {
 } | undefined;
 
 export async function activate(context: ExtensionContext): Promise<void> {
-  const executable = registerPowerShellRuntime(context);
-  const env = { ...process.env, ...(executable !== undefined && { POW_PWSH: executable }) };
-  const start = () => startLanguageClient(context, env).catch((error: unknown) => {
+  let executable = registerPowerShellRuntime(context, next => {
+    restarting = (async () => {
+      // Startup failures are reported by the caller of start().
+      await starting?.catch(() => undefined);
+      const hadClient = connection !== undefined;
+      executable = next;
+      await stopLanguageClient();
+      if (session) {
+        const { terminal } = session;
+        const wasActive = window.activeTerminal === terminal;
+        session = undefined;
+        terminal.dispose();
+        const replacement = createSession().terminal;
+        if (wasActive) replacement.show(true);
+      }
+      if (hadClient || session || hasPowerShellDocuments()) {
+        await startLanguageClient(context, runtimeEnvironment());
+      }
+    })().finally(() => { restarting = undefined; });
+    return restarting;
+  });
+  const runtimeEnvironment = () => ({ ...process.env, ...(executable !== undefined && { POW_PWSH: executable }) });
+  const hasPowerShellDocuments = () => workspace.textDocuments.some(document => document.languageId === "powershell");
+  const start = () => (restarting ?? startLanguageClient(context, runtimeEnvironment())).catch((error: unknown) => {
     void window.showErrorMessage(`Pow could not start: ${String(error)}`);
   });
   context.subscriptions.push(debug.registerDebugAdapterDescriptorFactory("pow", {
-    createDebugAdapterDescriptor(debugSession) {
+    async createDebugAdapterDescriptor(debugSession) {
       if (!workspace.isTrusted) {
         throw new Error("Trust this workspace before running a PowerShell debugging session.");
       }
+      await restarting;
+      const env = runtimeEnvironment();
       if (debugSession.configuration.request === "attach") {
         if (!session) {
           throw new Error("Run Pow: Open Shared Terminal before attaching.");
@@ -39,39 +63,40 @@ export async function activate(context: ExtensionContext): Promise<void> {
       return new DebugAdapterExecutable(serverPath(context), ["dap"], { env });
     },
   }));
+  function createSession() {
+    const pipeName = `pow-${randomUUID().replaceAll("-", "")}`;
+    const debugPipe = `pow-d-${randomUUID().replaceAll("-", "")}`;
+    const secret = randomUUID().replaceAll("-", "");
+    const editorPipe = `pow-e-${randomUUID().replaceAll("-", "")}`;
+    const editorToken = randomBytes(32);
+    // Only a verifier, not the terminal's credential, may appear in LSP traces.
+    const editorTokenHash = createHash("sha256").update(editorToken).digest("hex");
+    const loadProfiles = workspace.getConfiguration("pow").get("loadTerminalProfiles", true);
+    const terminal = window.createTerminal({
+      name: "Pow",
+      shellPath: executable ?? "pwsh",
+      shellArgs: [
+        "-NoLogo", ...(loadProfiles ? [] : ["-NoProfile"]), "-NoExit", "-CustomPipeName", debugPipe,
+        "-Command", terminalCommand(context),
+      ],
+      env: {
+        POW_SESSION_PIPE: pipeName,
+        POW_SESSION_SECRET: secret,
+        POW_EDITOR_PIPE: editorPipe,
+        POW_EDITOR_TOKEN: editorToken.toString("hex"),
+      },
+    });
+    return session = { terminal, pipeName, secret, debugPipe, editorPipe, editorTokenHash };
+  }
   context.subscriptions.push(commands.registerCommand("pow.openSession", async () => {
     if (!workspace.isTrusted) {
       throw new Error("Trust this workspace before opening a PowerShell shared terminal.");
     }
-    let created = false;
-    if (!session) {
-      const pipeName = `pow-${randomUUID().replaceAll("-", "")}`;
-      const debugPipe = `pow-d-${randomUUID().replaceAll("-", "")}`;
-      const secret = randomUUID().replaceAll("-", "");
-      const editorPipe = `pow-e-${randomUUID().replaceAll("-", "")}`;
-      const editorToken = randomBytes(32);
-      // Only a verifier, not the terminal's credential, may appear in LSP traces.
-      const editorTokenHash = createHash("sha256").update(editorToken).digest("hex");
-      const loadProfiles = workspace.getConfiguration("pow").get("loadTerminalProfiles", true);
-      const terminal = window.createTerminal({
-        name: "Pow",
-        shellPath: executable ?? "pwsh",
-        shellArgs: [
-          "-NoLogo", ...(loadProfiles ? [] : ["-NoProfile"]), "-NoExit", "-CustomPipeName", debugPipe,
-          "-Command", terminalCommand(context),
-        ],
-        env: {
-          POW_SESSION_PIPE: pipeName,
-          POW_SESSION_SECRET: secret,
-          POW_EDITOR_PIPE: editorPipe,
-          POW_EDITOR_TOKEN: editorToken.toString("hex"),
-        },
-      });
-      session = { terminal, pipeName, secret, debugPipe, editorPipe, editorTokenHash };
-      created = true;
-    }
-    session.terminal.show();
-    if (created && client?.isRunning()) {
+    await restarting;
+    const created = !session;
+    const { terminal } = session ?? createSession();
+    terminal.show();
+    if (created && connection?.client.isRunning()) {
       await publishSession().catch(reportSessionError);
     } else {
       await start();
@@ -95,17 +120,17 @@ export async function activate(context: ExtensionContext): Promise<void> {
       void start();
     }
   }));
-  if (workspace.textDocuments.some(document => document.languageId === "powershell")) {
+  if (hasPowerShellDocuments()) {
     await start();
   }
 }
 
 async function startLanguageClient(context: ExtensionContext, env: NodeJS.ProcessEnv): Promise<void> {
-  if (client) {
-    return;
-  }
   if (starting) {
     return starting;
+  }
+  if (connection) {
+    return;
   }
   if (extensions.getExtension("ms-vscode.PowerShell")) {
     void window.showWarningMessage(
@@ -177,16 +202,30 @@ async function startLanguageClient(context: ExtensionContext, env: NodeJS.Proces
       await pending.dispose();
       throw error;
     }
-    context.subscriptions.push(files, pending.onDidChangeState(({ newState }) => {
+    const state = pending.onDidChangeState(({ newState }) => {
       if (newState === State.Running) updateSession();
-    }));
-    client = pending;
+    });
+    connection = {
+      client: pending,
+      dispose() {
+        state.dispose();
+        files.dispose();
+        return pending.dispose();
+      },
+    };
     await publishSession();
   })().finally(() => { starting = undefined; });
   return starting;
 }
 
+async function stopLanguageClient(): Promise<void> {
+  const previous = connection;
+  connection = undefined;
+  await previous?.dispose();
+}
+
 async function publishSession(): Promise<void> {
+  const client = connection?.client;
   if (!client?.isRunning()) return;
   const endpoint = workspace.isTrusted ? session : undefined;
   await Promise.all([
@@ -226,12 +265,13 @@ function terminalCommand(context: ExtensionContext): string {
 }
 
 export async function deactivate(): Promise<void> {
-  const terminal = session?.terminal;
-  session = undefined;
-  terminal?.dispose();
   try {
+    await restarting;
     await starting;
   } finally {
-    await client?.stop();
+    const terminal = session?.terminal;
+    session = undefined;
+    terminal?.dispose();
+    await stopLanguageClient();
   }
 }
