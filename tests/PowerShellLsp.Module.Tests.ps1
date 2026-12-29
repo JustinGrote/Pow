@@ -5,6 +5,7 @@ BeforeAll {
         Join-Path $PSScriptRoot '../artifacts/server/module'
     }
     Import-Module (Join-Path $module 'Pow.psd1') -ErrorAction Stop
+    Add-Type -Path (Join-Path $module 'lib/WorkerProtocol.dll')
 }
 
 Describe 'PowerShell module' {
@@ -19,7 +20,6 @@ Describe 'PowerShell module' {
 
 Describe 'PowerShell terminal completion session' {
     It 'quietly survives completion clients that disconnect early' {
-        Add-Type -Path (Join-Path $module 'lib/WorkerProtocol.dll')
         $name = 'pow-' + [guid]::NewGuid().ToString('N')
         $secret = [guid]::NewGuid().ToString('N')
         $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
@@ -68,16 +68,19 @@ Describe 'PowerShell AST analysis' {
         $result.Diagnostics[0].Start | Should -BeGreaterThan 0
     }
 
-    Describe 'PowerShell indentation' {
-        It 'leaves here-string content, its terminator, and continued lines alone' {
-            $script = "if (`$true) {`n`$here = @'`n preserve`n'@`nWrite-Output ```n  value`n}`n"
-            $options = [PowerShellLsp.Worker.FormatOptions]::new(1, $false, $null)
-            $result = [PowerShellLsp.Debugging.PowerShellFormatting]::Format($script, $options)
+    Describe 'Specter formatting' {
+        It 'formats through runspace-free Specter rules using editor indentation options' {
+            $script = "if(`$true){`n`$value=1`n}`n"
+            $options = [PowerShellLsp.Worker.FormatOptions]::new(2, $true, $null)
+            $result = [Pow.Module.RuleAnalysis]::FormatBuiltin($script, $options)
 
             $result.Error | Should -BeNullOrEmpty
-            $result.Edits | Should -HaveCount 2
-            $result.Edits.Start | Should -Be @($script.IndexOf('$here'), $script.IndexOf('Write-Output'))
-            $result.Edits.NewText | Should -Be @("`t", "`t")
+            $result.Edits | Should -Not -BeNullOrEmpty
+            $formatted = $script
+            foreach ($edit in @($result.Edits | Sort-Object Start -Descending)) {
+                $formatted = $formatted.Remove($edit.Start, $edit.End - $edit.Start).Insert($edit.Start, $edit.NewText)
+            }
+            $formatted | Should -BeExactly "if (`$true) {`n  `$value = 1`n}`n"
         }
     }
 
@@ -160,7 +163,7 @@ Write-Output "$PSScriptRoot/not-a-call.ps1"
         $outline.TypeInfo | Should -BeNullOrEmpty
 
         $options = [PowerShellLsp.Worker.FormatOptions]::new(4, $true, $null)
-        $format = [PowerShellLsp.Debugging.PowerShellFormatting]::Format($text, $options)
+        $format = [Pow.Module.RuleAnalysis]::FormatBuiltin($text, $options)
         $format.Error | Should -Match '^Static analysis was skipped'
         $format.Edits | Should -BeNullOrEmpty
     }
