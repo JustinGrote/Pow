@@ -1,0 +1,233 @@
+using System.Text.Json;
+
+public sealed partial class NativeServerTests
+{
+    [Theory]
+    [InlineData("specter.json", """{"Rules":{"PS/AvoidUsingCmdletAliases":{"Enable":false}}}""")]
+    [InlineData("specter.psd1", "@{ Rules = @{ 'PS/AvoidUsingCmdletAliases' = @{ Enable = $false } } }")]
+    public async Task SpecterConfigurationRefreshesWithoutChangingTheScript(string name, string configuration)
+    {
+        var directory = Directory.CreateTempSubdirectory("pow-specter-");
+        try
+        {
+            string path = Path.Combine(directory.FullName, "example.ps1");
+            string uri = new Uri(path).AbsoluteUri;
+            await using var server = new NativeServer();
+            await server.InitializeAsync(rootUri: new Uri(directory.FullName).AbsoluteUri);
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri, version = 1, languageId = "powershell", text = "gci\n" } });
+            Assert.Single(await SpecterDiagnosticsAsync(server, uri));
+            string settings = Path.Combine(directory.FullName, name);
+            await File.WriteAllTextAsync(settings, configuration);
+            Assert.Empty(await SpecterDiagnosticsAsync(server, uri));
+            File.Delete(settings);
+            Assert.Single(await SpecterDiagnosticsAsync(server, uri));
+            await server.ShutdownAsync();
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData(".ps1")]
+    [InlineData(".psm1")]
+    [InlineData(".psd1")]
+    public async Task FormattingUsesEditorConfigAndSpecterOverridesAndRefreshes(string extension)
+    {
+        var directory = Directory.CreateTempSubdirectory("pow-specter-format-");
+        try
+        {
+            string path = Path.Combine(directory.FullName, "example" + extension);
+            string uri = new Uri(path).AbsoluteUri;
+            const string text = "if ($true) {\n$x = 1\n}\n";
+            await File.WriteAllTextAsync(path, text);
+            string editorConfig = Path.Combine(directory.FullName, ".editorconfig");
+            await File.WriteAllTextAsync(editorConfig, """
+                root = true
+                [*]
+                indent_style = tab
+                indent_size = 8
+                [*.{ps1,psm1,psd1}]
+                indent_style = space
+                indent_size = 2
+                """);
+            await using var server = new NativeServer();
+            await server.InitializeAsync(rootUri: new Uri(directory.FullName).AbsoluteUri);
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri, version = 1, languageId = "powershell", text } });
+            async Task<string> Format()
+            {
+                var edits = await server.RequestAsync("textDocument/formatting", new
+                {
+                    textDocument = new { uri },
+                    options = new { tabSize = 4, insertSpaces = false },
+                });
+                return ApplyFormattingEdits(text, edits);
+            }
+            Assert.Equal("if ($true) {\n  $x = 1\n}\n", await Format());
+            await File.WriteAllTextAsync(editorConfig, """
+                root = true
+                [*.{ps1,psm1,psd1}]
+                indent_style = space
+                indent_size = 2
+                powershell_indent_size = 3
+                """);
+            Assert.Equal("if ($true) {\n   $x = 1\n}\n", await Format());
+            string settings = Path.Combine(directory.FullName, "specter.json");
+            await File.WriteAllTextAsync(settings, """
+                {"Rules":{"PS/UseConsistentIndentation":{"IndentationSize":6,"UseTabs":false}}}
+                """);
+            Assert.Equal("if ($true) {\n      $x = 1\n}\n", await Format());
+            await File.WriteAllTextAsync(settings, """
+                {"Rules":{"PS/UseConsistentIndentation":{"Enable":false}}}
+                """);
+            Assert.Equal(text, await Format());
+            await server.ShutdownAsync();
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
+    public async Task SpecterExplicitPathOverridesDiscoveryAndReportsInvalidFormattingConfiguration()
+    {
+        var directory = Directory.CreateTempSubdirectory("pow-specter-explicit-");
+        try
+        {
+            string uri = new Uri(Path.Combine(directory.FullName, "example.ps1")).AbsoluteUri;
+            await File.WriteAllTextAsync(Path.Combine(directory.FullName, "specter.json"), """{"BuiltinRulePreference":"none"}""");
+            await File.WriteAllTextAsync(Path.Combine(directory.FullName, "custom.json"), "{}");
+            await using var server = new NativeServer();
+            await server.InitializeAsync(rootUri: new Uri(directory.FullName).AbsoluteUri);
+            await server.SendAsync("workspace/didChangeConfiguration", null,
+                new { settings = new { specterConfigurationPath = "custom.json" } });
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri, version = 1, languageId = "powershell", text = "gci\n" } });
+            Assert.Single(await SpecterDiagnosticsAsync(server, uri));
+            await File.WriteAllTextAsync(Path.Combine(directory.FullName, "custom.json"), "{ invalid json");
+            await server.SendAsync("textDocument/diagnostic", 101, new { textDocument = new { uri } });
+            Assert.Equal(-32803, (await ReadResponseAsync(server, 101)).GetProperty("error").GetProperty("code").GetInt32());
+            await server.SendAsync("textDocument/formatting", 100, new
+            {
+                textDocument = new { uri }, options = new { tabSize = 4, insertSpaces = true },
+            });
+            Assert.Equal(-32803, (await ReadResponseAsync(server, 100)).GetProperty("error").GetProperty("code").GetInt32());
+            await server.ShutdownAsync();
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
+    public async Task EditorConfigCanDisableTrailingWhitespaceRuleAndFormatting()
+    {
+        var directory = Directory.CreateTempSubdirectory("pow-editorconfig-trim-");
+        try
+        {
+            string path = Path.Combine(directory.FullName, "example.ps1");
+            string uri = new Uri(path).AbsoluteUri;
+            const string text = "Write-Output 1  \n";
+            await File.WriteAllTextAsync(Path.Combine(directory.FullName, ".editorconfig"),
+                "root=true\n[*.ps1]\ntrim_trailing_whitespace=false\n");
+            await using var server = new NativeServer();
+            await server.InitializeAsync(rootUri: new Uri(directory.FullName).AbsoluteUri);
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri, version = 1, languageId = "powershell", text } });
+            Assert.DoesNotContain(await SpecterDiagnosticsAsync(server, uri),
+                item => item.GetProperty("code").GetString() == "AvoidTrailingWhitespace");
+            var edits = await server.RequestAsync("textDocument/formatting", new
+            {
+                textDocument = new { uri }, options = new { tabSize = 4, insertSpaces = true },
+            });
+            Assert.Equal(text, ApplyFormattingEdits(text, edits));
+            await server.ShutdownAsync();
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
+    public async Task OverlappingCorrectionsRespectDisjointFormattingRanges()
+    {
+        const string text = "if($true){# comment\n$x=1\n}\nforeach($x in 1,2){\n$x|%{$_}\n}\n";
+        const string expected = "if ($true) {\n    # comment\n    $x = 1\n}\nforeach ($x in 1, 2) {\n    $x | % { $_ }\n}\n";
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, languageId = "powershell", text } });
+        var edits = await server.RequestAsync("textDocument/rangesFormatting", new
+        {
+            textDocument = new { uri = Uri }, options = new { tabSize = 4, insertSpaces = true },
+            ranges = new[] { Range(0, 0, 2, 0), Range(3, 0, 5, 0) },
+        });
+        Assert.Equal(expected, ApplyFormattingEdits(text, edits));
+        await server.ShutdownAsync();
+    }
+
+    private static string ApplyFormattingEdits(string text, JsonElement edits)
+    {
+        var snapshot = new TextSnapshot(1, text);
+        foreach (var edit in edits.EnumerateArray().Reverse())
+        {
+            var range = edit.GetProperty("range");
+            var start = range.GetProperty("start");
+            var end = range.GetProperty("end");
+            int first = snapshot.OffsetAt(new(start.GetProperty("line").GetInt32(), start.GetProperty("character").GetInt32()));
+            int last = snapshot.OffsetAt(new(end.GetProperty("line").GetInt32(), end.GetProperty("character").GetInt32()));
+            text = text.Remove(first, last - first).Insert(first, edit.GetProperty("newText").GetString()!);
+        }
+        return text;
+    }
+
+    [Fact]
+    public async Task SpecterConfigurationBatchReadsEachFileOnlyOnce()
+    {
+        var directory = Directory.CreateTempSubdirectory("pow-specter-batch-");
+        try
+        {
+            string settings = Path.Combine(directory.FullName, "specter.json");
+            string editor = Path.Combine(directory.FullName, ".editorconfig");
+            await File.WriteAllTextAsync(settings, "{}");
+            await File.WriteAllTextAsync(editor, "root=true\n[*.ps1]\nindent_size=2\n");
+            var batch = new SpecterConfiguration(null, [directory.FullName]);
+            var first = batch.ForFile(Path.Combine(directory.FullName, "first.ps1"));
+            await File.WriteAllTextAsync(settings, """{"BuiltinRulePreference":"none"}""");
+            await File.WriteAllTextAsync(editor, "root=true\n[*.ps1]\nindent_size=6\n");
+            var second = batch.ForFile(Path.Combine(directory.FullName, "second.ps1"));
+            Assert.Equal(first.Text, second.Text);
+            Assert.Equal("2", second.EditorConfig!["indent_size"]);
+            var fresh = new SpecterConfiguration(null, [directory.FullName]).ForFile(Path.Combine(directory.FullName, "first.ps1"));
+            Assert.NotEqual(first.Text, fresh.Text);
+            Assert.Equal("6", fresh.EditorConfig!["indent_size"]);
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
+    public async Task WorkspaceDiagnosticsRefreshCachedOpenAndClosedFilesWhenSpecterChanges()
+    {
+        var root = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"pow-specter-workspace-{Guid.NewGuid():N}"));
+        try
+        {
+            string open = Path.Combine(root.FullName, "open.ps1");
+            string closed = Path.Combine(root.FullName, "closed.ps1");
+            await File.WriteAllTextAsync(open, "gci\n");
+            await File.WriteAllTextAsync(closed, "gci\n");
+            await using var server = new NativeServer();
+            await InitializeWorkspaceDiagnosticsAsync(server, [root], optIn: null);
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri = new Uri(open).AbsoluteUri, version = 1, languageId = "powershell", text = "gci\n" } });
+            async Task<JsonElement[]> Pull() =>
+                (await server.RequestAsync("workspace/diagnostic", new { previousResultIds = Array.Empty<object>() }))
+                    .GetProperty("items").EnumerateArray().ToArray();
+            var before = await Pull();
+            Assert.Equal(2, before.Length);
+            Assert.All(before, item => Assert.Contains(item.GetProperty("items").EnumerateArray(),
+                finding => finding.GetProperty("code").GetString() == "AvoidUsingCmdletAliases"));
+            await File.WriteAllTextAsync(Path.Combine(root.FullName, "specter.json"),
+                """{"Rules":{"PS/AvoidUsingCmdletAliases":{"Enable":false}}}""");
+            var after = await Pull();
+            Assert.Equal(2, after.Length);
+            Assert.All(after, item => Assert.DoesNotContain(item.GetProperty("items").EnumerateArray(),
+                finding => finding.GetProperty("code").GetString() == "AvoidUsingCmdletAliases"));
+            await server.ShutdownAsync();
+        }
+        finally { root.Delete(true); }
+    }
+}

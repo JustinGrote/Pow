@@ -75,6 +75,19 @@ internal sealed partial class LanguageServer
 
         var paths = new HashSet<string>(WorkspaceSymbolIndex.PathComparer);
         var items = new List<WorkspaceDocumentDiagnosticReport>();
+        var openPaths = open.Select(static item => LocalPath(item.Key)).OfType<string>()
+            .Where(path => WorkspaceSymbolIndex.IsPowerShellFile(Path.GetExtension(path)) &&
+                roots.Any(root => IsWithin(root, path)))
+            .ToHashSet(WorkspaceSymbolIndex.PathComparer);
+        var files = await Task.Run(() => WorkspaceSymbolIndex.Collect(
+            roots.Where(IsDirectDiagnosticPath).ToArray(), openPaths, token), token);
+        var configuration = CaptureSpecterConfiguration();
+        var settings = new Dictionary<string, SpecterOptions>(WorkspaceSymbolIndex.PathComparer);
+        foreach (string path in openPaths.Concat(files.Keys).Distinct(WorkspaceSymbolIndex.PathComparer))
+        {
+            token.ThrowIfCancellationRequested();
+            settings[path] = configuration.ForFile(path);
+        }
 
         // An open overlay owns the URI, version, and result ID, including when its text is unsaved.
         foreach (var (uri, snapshot) in open)
@@ -95,7 +108,7 @@ internal sealed partial class LanguageServer
             lock (documents)
             {
                 token.ThrowIfCancellationRequested();
-                rules = AnalyzeRules(snapshot, path, snapshot.Obsolete.Token);
+                rules = AnalyzeRules(snapshot, path, snapshot.Obsolete.Token, settings[path]);
             }
             var findings = await rules.WaitAsync(token);
             lock (documents)
@@ -105,8 +118,6 @@ internal sealed partial class LanguageServer
             }
         }
 
-        var files = await Task.Run(() => WorkspaceSymbolIndex.Collect(
-            roots.Where(IsDirectDiagnosticPath).ToArray(), paths, token), token);
         var disk = new Dictionary<string, DiskDiagnostic>(WorkspaceSymbolIndex.PathComparer);
         foreach (var (path, file) in files)
         {
@@ -115,7 +126,8 @@ internal sealed partial class LanguageServer
                 continue;
             if (!IsDirectDiagnosticPath(path) || !WorkspaceSymbolIndex.IsCurrent(file, fingerprint))
                 throw ObsoleteWorkspaceDiagnostics();
-            if (!cached.TryGetValue(path, out var entry) || entry.Fingerprint != fingerprint)
+            string configurationKey = ConfigurationKey(settings[path]);
+            if (!cached.TryGetValue(path, out var entry) || entry.Fingerprint != fingerprint || entry.ConfigurationKey != configurationKey)
             {
                 if (await WorkspaceSymbolIndex.ReadScriptAsync(file, fingerprint, token) is not { } text)
                 {
@@ -126,9 +138,9 @@ internal sealed partial class LanguageServer
                 var result = await worker.ExchangeAsync(
                     (stream, cancellation) => AnalysisProtocol.SendRequestAsync(stream, text, cancellation),
                     AnalysisProtocol.ReceiveResponseAsync, token);
-                var findings = await AnalyzeRulesAsync(text, path, runspace, token);
+                var findings = await AnalyzeRulesAsync(text, path, runspace, token, settings[path]);
                 var snapshot = new TextSnapshot(0, text, positionEncoding);
-                entry = new(fingerprint, GetDocumentDiagnosticReport(snapshot, result, findings));
+                entry = new(fingerprint, GetDocumentDiagnosticReport(snapshot, result, findings), configurationKey);
                 // Cache each file as it finishes, so a scan canceled by an edit does not discard the work.
                 lock (documents)
                 {
@@ -182,7 +194,7 @@ internal sealed partial class LanguageServer
         ErrorData = new DiagnosticCancellationData(true),
     };
 
-    private sealed record DiskDiagnostic(WorkspaceSymbolIndex.Fingerprint Fingerprint, DiagnosticReport Report);
+    private sealed record DiskDiagnostic(WorkspaceSymbolIndex.Fingerprint Fingerprint, DiagnosticReport Report, string ConfigurationKey);
 
     private sealed class WorkspaceDiagnosticState
     {

@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/justingrote/pow/main/schemas/specter.schema.json",
+  "title": "Specter configuration",
+  "type": "object",
+  "properties": {
+    "$schema": { "type": "string" },
+    "BuiltinRulePreference": {
+      "description": "Select the built-in rule set.",
+      "enum": ["none", "default", "comprehensive"]
+    },
+    "RuleExecutionMode": {
+      "description": "Select the rule execution mode.",
+      "enum": ["default", "parallel", "sequential"]
+    },
+    "RulePaths": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "TargetPlatforms": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "Rules": {
+      "description": "Configuration indexed by the fully qualified Specter rule name.",
+      "type": "object",
+      "properties": {
+        "PS/UseConsistentIndentation": { "$ref": "#/$defs/rule" },
+        "PS/UseConsistentWhitespace": { "$ref": "#/$defs/rule" },
+        "PS/PlaceOpenBrace": { "$ref": "#/$defs/rule" },
+        "PS/PlaceCloseBrace": { "$ref": "#/$defs/rule" },
+        "PS/AlignAssignmentStatement": { "$ref": "#/$defs/rule" },
+        "PS/UseCorrectCasing": { "$ref": "#/$defs/rule" },
+        "PS/AvoidTrailingWhitespace": { "$ref": "#/$defs/rule" },
+        "PS/AvoidUsingCmdletAliases": { "$ref": "#/$defs/rule" },
+        "PS/AvoidUsingInvokeExpression": { "$ref": "#/$defs/rule" },
+        "PS/AvoidUsingDoubleQuotesForConstantString": { "$ref": "#/$defs/rule" },
+        "PS/AvoidSemicolonsAsLineTerminators": { "$ref": "#/$defs/rule" },
+        "PS/AvoidExclaimOperator": { "$ref": "#/$defs/rule" }
+      },
+      "additionalProperties": { "$ref": "#/$defs/rule" }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "rule": {
+      "type": "object",
+      "properties": {
+        "Enable": { "type": "boolean" },
+        "ExcludePaths": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "Common": {
+          "type": "object",
+          "properties": {
+            "Enable": { "type": "boolean" },
+            "ExcludePaths": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          }
+        },
+        "IndentationSize": { "type": "integer", "minimum": 1 },
+        "UseTabs": { "type": "boolean" },
+        "PipelineIndentation": {
+          "enum": ["IncreaseIndentationForFirstPipeline", "IncreaseIndentationAfterEveryPipeline", "NoIndentation", "None"]
+        },
+        "CheckOpenBrace": { "type": "boolean" },
+        "CheckInnerBrace": { "type": "boolean" },
+        "CheckPipe": { "type": "boolean" },
+        "CheckPipeForRedundantWhitespace": { "type": "boolean" },
+        "CheckOpenParen": { "type": "boolean" },
+        "CheckOperator": { "type": "boolean" },
+        "CheckSeparator": { "type": "boolean" },
+        "CheckParameter": { "type": "boolean" },
+        "IgnoreAssignmentOperatorInsideHashTable": { "type": "boolean" },
+        "OnSameLine": { "type": "boolean" },
+        "NewLineAfter": { "type": "boolean" },
+        "IgnoreOneLineBlock": { "type": "boolean" },
+        "NoEmptyLineBefore": { "type": "boolean" },
+        "CheckKeyword": { "type": "boolean" },
+        "CheckHashtable": { "type": "boolean" }
+      },
+      "additionalProperties": true
+    }
+  }
+}

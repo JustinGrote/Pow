@@ -835,6 +835,46 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         await server.ShutdownAsync();
     }
 
+    [Theory]
+    [InlineData("foreach($x in 1,2){\n$x|%{$_}\n}\n", "foreach ($x in 1, 2) {\n    $x | % { $_ }\n}\n")]
+    [InlineData("if($true){# comment\n$x=1\n}\n", "if ($true) {\n    # comment\n    $x = 1\n}\n")]
+    public async Task FormattingPowerShellFilesResolvesOverlappingCorrections(string text, string expected)
+    {
+        var directory = Directory.CreateTempSubdirectory("pow-format-");
+        try
+        {
+            string path = Path.Combine(directory.FullName, "example.ps1");
+            await File.WriteAllTextAsync(path, text);
+            string uri = new Uri(path).AbsoluteUri;
+            await using var server = new NativeServer();
+            await server.InitializeAsync();
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri, version = 1, languageId = "powershell", text } });
+
+            var edits = (await server.RequestAsync("textDocument/formatting", new
+            {
+                textDocument = new { uri },
+                options = new { tabSize = 4, insertSpaces = true },
+            })).EnumerateArray().ToArray();
+            var snapshot = new TextSnapshot(1, text);
+            foreach (var edit in edits.Reverse())
+            {
+                var range = edit.GetProperty("range");
+                var start = range.GetProperty("start");
+                var end = range.GetProperty("end");
+                int first = snapshot.OffsetAt(new(start.GetProperty("line").GetInt32(), start.GetProperty("character").GetInt32()));
+                int last = snapshot.OffsetAt(new(end.GetProperty("line").GetInt32(), end.GetProperty("character").GetInt32()));
+                text = text.Remove(first, last - first).Insert(first, edit.GetProperty("newText").GetString()!);
+            }
+            Assert.Equal(expected, text);
+            await server.ShutdownAsync();
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public async Task EditorsWithoutPullDiagnosticsReceiveOnlyCurrentVersionAndClearOnClose()
     {

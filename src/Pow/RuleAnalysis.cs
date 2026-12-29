@@ -9,7 +9,6 @@ using Specter.Logging;
 using Specter.Rules;
 using Specter.Rules.Builtin;
 using System.Management.Automation.Language;
-using System.Reflection;
 using System.Text;
 
 namespace Pow.Module;
@@ -33,6 +32,15 @@ public static class RuleAnalysis
             .AddBuiltinRules(HostRuleConfiguration())
             .Build();
 
+    private static ScriptAnalyzer CreateStaticAnalyzer(SpecterOptions? options)
+    {
+        var settings = new SpecterSettings(options);
+        var configuration = settings.ConfigureRules(Default.RuleConfiguration);
+        foreach (var rule in DiskReadingRules)
+            configuration[rule] = new CommonConfiguration(false);
+        return CreateBuilder(RunspaceRuleSelection.RunspaceFree, settings).AddBuiltinRules(configuration).Build();
+    }
+
     private static Dictionary<string, IRuleConfiguration?> HostRuleConfiguration()
     {
         var configuration = new Dictionary<string, IRuleConfiguration?>(Default.RuleConfiguration, StringComparer.OrdinalIgnoreCase);
@@ -45,26 +53,36 @@ public static class RuleAnalysis
     /// Rules loaded from paths, for the rule worker. Every rule from a path runs here, runspace-free or not,
     /// so the static worker never loads user code. No built-in rule needs a runspace.
     /// </summary>
-    public static ScriptAnalyzer CreateWorkerAnalyzer(IEnumerable<string> rulePaths)
+    public static ScriptAnalyzer CreateWorkerAnalyzer(IEnumerable<string> rulePaths, SpecterOptions? options = null)
     {
-        var builder = CreateBuilder(RunspaceRuleSelection.All);
-        foreach (var path in rulePaths)
-            builder.AddRulesFromPath(path);
+        var settings = new SpecterSettings(options);
+        var configuration = settings.ConfigureRules(Default.RuleConfiguration);
+        var builder = CreateBuilder(RunspaceRuleSelection.All, settings);
+        foreach (var path in rulePaths.Concat(settings.RulePaths.Select(path =>
+            Path.IsPathFullyQualified(path) ? path : Path.GetFullPath(path, options?.Directory ??
+                throw new InvalidDataException("Relative Specter rule paths require a configuration directory.")))).Distinct())
+            builder.AddRulesFromPath(path, configuration);
         return builder.Build();
     }
 
-    private static ScriptAnalyzerBuilder CreateBuilder(RunspaceRuleSelection selection) =>
+    private static ScriptAnalyzerBuilder CreateBuilder(RunspaceRuleSelection selection, SpecterSettings? settings = null) =>
         new ScriptAnalyzerBuilder()
             .WithLogger(StandardErrorLogger.Instance)
             // Rule paths come only from an explicit setting in a trusted workspace. Specter's ownership
             // check rejects ordinary files on systems with a group-writable umask.
             .WithExternalRulePolicy(ExternalRulePolicy.Unrestricted)
-            .WithRuleComponentProvider(static components => components.UseBuiltinDatabase())
+            .WithRuleComponentProvider(components =>
+            {
+                components.UseBuiltinDatabase();
+                if (settings is not null)
+                    components.AddSingleton(settings.Platforms);
+            })
             .WithRuleExecutorFactory(new SequentialRuleExecutorFactory())
             .WithRunspaceRuleSelection(selection);
 
-    private static (ScriptAnalyzer Analyzer, string[] SkippedRules) CreateFormattingAnalyzer(FormatOptions options)
+    private static (ScriptAnalyzer Analyzer, string[] SkippedRules) CreateFormattingAnalyzer(FormatOptions options, string? onlyRule = null)
     {
+        var settings = new SpecterSettings(options.Configuration);
         var configuration = new Dictionary<string, IRuleConfiguration?>(
             Specter.Rules.Builtin.Default.RuleConfiguration, StringComparer.OrdinalIgnoreCase);
         var skippedRules = new List<string>();
@@ -74,6 +92,12 @@ public static class RuleAnalysis
                 continue;
 
             if (!typeof(IFormattingRule).IsAssignableFrom(ruleType))
+            {
+                configuration[ruleInfo.FullName] = new CommonConfiguration(enable: false);
+                continue;
+            }
+
+            if (onlyRule is not null && ruleInfo.FullName != onlyRule)
             {
                 configuration[ruleInfo.FullName] = new CommonConfiguration(enable: false);
                 continue;
@@ -92,34 +116,13 @@ public static class RuleAnalysis
                 continue;
             }
 
-            if (configuration.TryGetValue(ruleInfo.FullName, out var defaultConfiguration) &&
-                defaultConfiguration is IEditorConfiguration editorConfiguration)
-            {
-                editorConfiguration = (IEditorConfiguration)Activator.CreateInstance(defaultConfiguration.GetType())!;
-                editorConfiguration.Common.Enable = true;
-                if (ruleInfo.Name == "UseConsistentIndentation")
-                {
-                    SetEditorProperty(editorConfiguration, "IndentationSize", options.TabSize);
-                    SetEditorProperty(editorConfiguration, "UseTabs", !options.InsertSpaces);
-                }
-                configuration[ruleInfo.FullName] = editorConfiguration;
-            }
-            else
-            {
-                configuration[ruleInfo.FullName] = new CommonConfiguration(enable: true);
-            }
+            configuration.TryGetValue(ruleInfo.FullName, out var defaultConfiguration);
+            configuration[ruleInfo.FullName] = settings.BuiltinsDisabled ? new CommonConfiguration(false) :
+                settings.Configure(ruleInfo.FullName, defaultConfiguration, true, options.TabSize, options.InsertSpaces);
         }
 
-        return (CreateBuilder(RunspaceRuleSelection.RunspaceFree).AddBuiltinRules(configuration).Build(),
+        return (CreateBuilder(RunspaceRuleSelection.RunspaceFree, settings).AddBuiltinRules(configuration).Build(),
             skippedRules.ToArray());
-    }
-
-    private static void SetEditorProperty(IEditorConfiguration configuration, string name, object value)
-    {
-        var property = configuration.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.Public);
-        if (property is null || !property.CanWrite || property.PropertyType != value.GetType())
-            throw new InvalidOperationException($"Specter formatting configuration '{name}' is unavailable.");
-        property.SetValue(configuration, value);
     }
 
     private static FormatEdit? CreateFormatEdit(string text, Correction correction, FormatOptions options)
@@ -193,18 +196,10 @@ public static class RuleAnalysis
     private static FormatResponse FormattingFailure(string message) =>
         new(AnalysisProtocol.Version, [], message);
 
-    /// <summary>Built-in findings; rule failures are logged and yield no findings rather than failing the worker.</summary>
-    public static RuleFinding[] AnalyzeBuiltin(string text, string? path)
+    /// <summary>Built-in findings from the static worker.</summary>
+    public static RuleFinding[] AnalyzeBuiltin(string text, string? path, SpecterOptions? options = null)
     {
-        try
-        {
-            return Analyze(Builtin.Value, text, path);
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"PowerShell rule analysis failed ({ex.GetType().Name}).");
-            return [];
-        }
+        return Analyze(options is null ? Builtin.Value : CreateStaticAnalyzer(options), text, path);
     }
 
     /// <summary>Formats a script using runspace-free Specter formatting rules.</summary>
@@ -223,7 +218,7 @@ public static class RuleAnalysis
             if (skippedRules.Length > 0)
                 Console.Error.WriteLine($"Specter formatting rules requiring a runspace were skipped: {string.Join(", ", skippedRules)}.");
 
-            var edits = analyzer.AnalyzeScript(ast, tokens)
+            var edits = analyzer.AnalyzeScript(ast, tokens, options.Path)
                 .SelectMany(static diagnostic => diagnostic.Corrections ?? Array.Empty<Correction>())
                 .Select(correction => CreateFormatEdit(text, correction, options))
                 .Where(static edit => edit is not null)
@@ -242,7 +237,7 @@ public static class RuleAnalysis
                     {
                         if (edit == previous)
                             continue;
-                        return FormattingFailure("Specter formatting rules produced overlapping edits.");
+                        return FormatSequentially(text, options);
                     }
                 }
                 uniqueEdits.Add(edit);
@@ -272,6 +267,126 @@ public static class RuleAnalysis
             Console.Error.WriteLine($"PowerShell formatting failed ({ex.GetType().Name}).");
             return FormattingFailure("Specter formatting failed.");
         }
+    }
+
+    private sealed class FormatRegion(int start, int end)
+    {
+        public int OriginalStart { get; } = start;
+        public int OriginalEnd { get; } = end;
+        public int Start { get; set; } = start;
+        public int End { get; set; } = end;
+    }
+
+    private static FormatResponse FormatSequentially(string original, FormatOptions options)
+    {
+        var lineStarts = new List<int> { 0 };
+        for (int i = 0; i < original.Length; i++)
+            if (original[i] == '\n')
+                lineStarts.Add(i + 1);
+
+        var regions = new List<FormatRegion>();
+        if (options.Ranges is null)
+            regions.Add(new(0, original.Length));
+        else
+        {
+            foreach (var range in options.Ranges.OrderBy(static range => range.First))
+            {
+                if (range.First >= lineStarts.Count)
+                    continue;
+                int start = lineStarts[range.First];
+                int end = range.Last + 1 < lineStarts.Count ? lineStarts[range.Last + 1] - 1 : original.Length;
+                if (end > start && original[end - 1] == '\r')
+                    end--;
+                if (regions.Count > 0 && start <= regions[^1].End)
+                {
+                    var previous = regions[^1];
+                    regions[^1] = new(previous.OriginalStart, Math.Max(previous.OriginalEnd, end));
+                }
+                else
+                    regions.Add(new(start, end));
+            }
+        }
+
+        string text = original;
+        var unrestricted = options with { Ranges = null };
+        foreach (var ruleType in BuiltinRules.DefaultRules)
+        {
+            if (!typeof(IFormattingRule).IsAssignableFrom(ruleType) ||
+                !RuleInfo.TryGetFromRuleType(ruleType, out var info) || info is null || info.RequiresRunspace ||
+                options.OnType && info.Name != "UseConsistentIndentation")
+                continue;
+
+            var (analyzer, _) = CreateFormattingAnalyzer(unrestricted, info.FullName);
+            for (int pass = 0; ; pass++)
+            {
+                if (StaticPowerShellParser.TryParse(text, out var ast, out var tokens, out var errors) is not null ||
+                    ast is null || errors.Length != 0)
+                    return FormattingFailure("Specter formatting produced invalid or deferred PowerShell syntax.");
+
+                var candidates = analyzer.AnalyzeScript(ast, tokens, options.Path)
+                    .SelectMany(static diagnostic => diagnostic.Corrections ?? Array.Empty<Correction>())
+                    .Select(correction => CreateFormatEdit(text, correction, unrestricted))
+                    .OfType<FormatEdit>()
+                    .Where(edit => regions.Any(region => edit.Start >= region.Start && edit.End <= region.End))
+                    .OrderBy(static edit => edit.Start)
+                    .ThenBy(static edit => edit.End)
+                    .ToArray();
+                if (candidates.Length == 0)
+                    break;
+                if (pass == 32)
+                    return FormattingFailure("Specter formatting did not converge.");
+
+                var selected = new List<FormatEdit>();
+                foreach (var edit in candidates)
+                    if (selected.Count == 0 || edit.Start >= selected[^1].End && edit.Start != selected[^1].Start)
+                        selected.Add(edit);
+
+                var buffer = new StringBuilder(text);
+                for (int i = selected.Count - 1; i >= 0; i--)
+                {
+                    var edit = selected[i];
+                    int delta = edit.NewText.Length - (edit.End - edit.Start);
+                    buffer.Remove(edit.Start, edit.End - edit.Start).Insert(edit.Start, edit.NewText);
+                    bool assigned = false;
+                    foreach (var region in regions)
+                    {
+                        if (!assigned && edit.Start >= region.Start && edit.End <= region.End)
+                        {
+                            region.End += delta;
+                            assigned = true;
+                        }
+                        else if (edit.End <= region.Start)
+                        {
+                            region.Start += delta;
+                            region.End += delta;
+                        }
+                    }
+                }
+                if (buffer.Length > AnalysisProtocol.MaximumTextLength)
+                    return FormattingFailure("The formatted script would exceed the PowerShell formatting size limit.");
+                text = buffer.ToString();
+            }
+        }
+
+        if (StaticPowerShellParser.TryParse(text, out _, out _, out var finalErrors) is not null || finalErrors.Length != 0)
+            return FormattingFailure("Specter formatting produced invalid PowerShell syntax.");
+
+        var result = new List<FormatEdit>();
+        foreach (var region in regions)
+        {
+            string before = original[region.OriginalStart..region.OriginalEnd];
+            string after = text[region.Start..region.End];
+            int prefix = 0, suffix = 0;
+            while (prefix < before.Length && prefix < after.Length && before[prefix] == after[prefix])
+                prefix++;
+            while (suffix < before.Length - prefix && suffix < after.Length - prefix &&
+                   before[^(suffix + 1)] == after[^(suffix + 1)])
+                suffix++;
+            if (prefix != before.Length || prefix != after.Length)
+                result.Add(new(region.OriginalStart + prefix, region.OriginalEnd - suffix,
+                    after.Substring(prefix, after.Length - prefix - suffix)));
+        }
+        return new(AnalysisProtocol.Version, result.ToArray());
     }
 
     public static RuleFinding[] Analyze(ScriptAnalyzer analyzer, string text, string? path)

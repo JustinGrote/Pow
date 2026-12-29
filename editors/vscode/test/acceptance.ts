@@ -844,6 +844,9 @@ suite("PowerShell in VS Code", () => {
   });
 
   test("formats nested PowerShell indentation with the editor's spacing options", async () => {
+    const extension = extensions.getExtension("pow.pow");
+    assert.ok(extension);
+    await extension.activate();
     const document = await workspace.openTextDocument({
       language: "powershell", content: "function Get-Example {\nif ($true) {\n$value = 1\n}\n}\n",
     });
@@ -860,6 +863,50 @@ suite("PowerShell in VS Code", () => {
       assert.equal(document.getText(), "function Get-Example {\n  if ($true) {\n    $value = 1\n  }\n}\n");
     } finally {
       await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
+  test("formats a PowerShell file with overlapping Specter corrections", async () => {
+    const extension = extensions.getExtension("pow.pow");
+    assert.ok(extension);
+    await extension.activate();
+    const directory = await mkdtemp(join(tmpdir(), "pow-format-"));
+    const uri = Uri.file(join(directory, "example.ps1"));
+    await writeFile(uri.fsPath, "foreach($x in 1,2){\n$x|%{$_}\n}\n");
+    try {
+      const document = await workspace.openTextDocument(uri);
+      assert.equal(document.languageId, "powershell");
+      const editor = await window.showTextDocument(document);
+      const edits = await commands.executeCommand<TextEdit[]>(
+        "vscode.executeFormatDocumentProvider", uri, { insertSpaces: true, tabSize: 4 },
+      );
+      assert.ok(edits.length > 0);
+      assert.ok(await editor.edit(builder => {
+        for (const edit of edits) builder.replace(edit.range, edit.newText);
+      }));
+      assert.equal(document.getText(), "foreach ($x in 1, 2) {\n    $x | % { $_ }\n}\n");
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("creates a schema-linked Specter configuration without overwriting it", async () => {
+    const root = workspace.workspaceFolders?.[0];
+    assert.ok(root);
+    const uri = Uri.joinPath(root.uri, "specter.json");
+    assert.equal(existsSync(uri.fsPath), false);
+    try {
+      await commands.executeCommand("pow.newSpecterConfiguration");
+      const configuration = JSON.parse(await readFile(uri.fsPath, "utf8"));
+      assert.equal(configuration.$schema, "https://raw.githubusercontent.com/justingrote/pow/main/schemas/specter.schema.json");
+      assert.deepEqual(configuration.Rules, {});
+      await writeFile(uri.fsPath, '{"Rules":{"PS/AvoidUsingCmdletAliases":{"Enable":false}}}\n');
+      await commands.executeCommand("pow.newSpecterConfiguration");
+      assert.equal(await readFile(uri.fsPath, "utf8"), '{"Rules":{"PS/AvoidUsingCmdletAliases":{"Enable":false}}}\n');
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+      await rm(uri.fsPath, { force: true });
     }
   });
 

@@ -85,6 +85,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
         semanticLabels = value.Capabilities.TextDocument?.SemanticTokens?.TokenTypes?.Contains("label", StringComparer.Ordinal) == true;
         semanticTokenRefresh = value.Capabilities.Workspace?.SemanticTokens?.RefreshSupport == true;
         semanticParser = SemanticParserSetting(value.InitializationOptions) ?? true;
+        ApplySpecterSetting(value.InitializationOptions);
         var folding = value.Capabilities.TextDocument?.FoldingRange;
         collapsedFoldingText = folding?.FoldingRange?.CollapsedText == true;
         if (folding?.RangeLimit is { } limit)
@@ -472,6 +473,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
     public void DidChangeConfiguration(ConfigurationParams value)
     {
         EnsureRunning();
+        ApplySpecterSetting(value.Settings);
         if (SemanticParserSetting(value.Settings) is not { } enabled || enabled == semanticParser)
             return;
 
@@ -509,7 +511,20 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
         {
             InvalidateWorkspace();
             workspaceIndex?.Invalidate(changed);
-            workspaceDiagnosticState?.Discard(changed);
+            bool configurationChanged = changed.Any(path => Path.GetFileName(path) is "specter.json" or "specter.psd1" or ".editorconfig" ||
+                specterConfigurationPath is { Length: > 0 } configured && Path.GetFileName(configured) == Path.GetFileName(path));
+            workspaceDiagnosticState?.Discard(configurationChanged ? null : changed);
+            if (configurationChanged)
+            {
+                foreach (var document in documents.Values)
+                {
+                    document.Rules = null;
+                    document.Diagnostics = null;
+                }
+                if (pushDiagnostics)
+                    foreach (var (uri, document) in documents)
+                        _ = PublishSnapshotDiagnosticsAsync(uri, document);
+            }
         }
     }
 

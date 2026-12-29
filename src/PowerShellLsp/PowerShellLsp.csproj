@@ -10,6 +10,7 @@
   </PropertyGroup>
   <Import Project="TreeSitter.targets" />
   <ItemGroup>
+    <PackageReference Include="editorconfig" Version="0.18.0" />
     <PackageReference Include="StreamJsonRpc" Version="2.26.154" />
     <ProjectReference Include="../WorkerProtocol/WorkerProtocol.csproj" />
     <None Include="ThirdPartyNotices.txt" CopyToPublishDirectory="PreserveNewest" />

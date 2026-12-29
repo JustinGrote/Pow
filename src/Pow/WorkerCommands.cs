@@ -23,8 +23,17 @@ public sealed class StartStaticWorkerCommand : PSCmdlet
             }
             if (request.Rules is { } rules)
             {
-                var findings = RuleAnalysis.AnalyzeBuiltin(request.Text, rules.Path);
-                RuleProtocol.SendAsync(output, new RuleReply(RuleProtocol.Version, findings), default).GetAwaiter().GetResult();
+                RuleReply reply;
+                try
+                {
+                    reply = new(RuleProtocol.Version, RuleAnalysis.AnalyzeBuiltin(request.Text, rules.Path, rules.Configuration));
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"PowerShell rule analysis failed ({ex.GetType().Name}: {ex.Message}).");
+                    reply = new(RuleProtocol.Version, [], "Specter rule analysis failed; check the server log for details.");
+                }
+                RuleProtocol.SendAsync(output, reply, default).GetAwaiter().GetResult();
                 continue;
             }
             var response = GetPowAnalysisCommand.Analyze(request.Text, request.SymbolsOnly,
@@ -64,16 +73,22 @@ public sealed class StartRuleWorkerCommand : PSCmdlet
         var output = Console.OpenStandardOutput();
         string[]? loadedPaths = null;
         Specter.ScriptAnalyzer? analyzer = null;
+        string? loadedConfiguration = null;
         while (RuleProtocol.ReadRequest(input) is { } request)
         {
             RuleFinding[] findings;
             try
             {
-                if (analyzer is null || !loadedPaths!.SequenceEqual(request.RulePaths, StringComparer.Ordinal))
+                string configurationKey = $"{request.Configuration?.Psd}\0{request.Configuration?.Directory}\0{request.Configuration?.Text}\0" +
+                    string.Join("\0", (request.Configuration?.EditorConfig ?? []).OrderBy(static item => item.Key, StringComparer.Ordinal)
+                        .Select(static item => $"{item.Key}={item.Value}"));
+                if (analyzer is null || !loadedPaths!.SequenceEqual(request.RulePaths, StringComparer.Ordinal) ||
+                    loadedConfiguration != configurationKey)
                 {
                     loadedPaths = request.RulePaths;
                     analyzer = null;
-                    analyzer = RuleAnalysis.CreateWorkerAnalyzer(request.RulePaths);
+                    loadedConfiguration = configurationKey;
+                    analyzer = RuleAnalysis.CreateWorkerAnalyzer(request.RulePaths, request.Configuration);
                 }
                 findings = RuleAnalysis.Analyze(analyzer, request.Text, request.Path);
             }

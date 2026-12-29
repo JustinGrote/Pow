@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { commands, debug, DebugAdapterExecutable, extensions, Uri, window, workspace, type ExtensionContext, type Terminal } from "vscode";
+import { commands, debug, DebugAdapterExecutable, extensions, Position, Uri, window, workspace, WorkspaceEdit, type ExtensionContext, type Terminal } from "vscode";
 import type { LanguageClient } from "vscode-languageclient/node";
 import { matchesOpenDocumentVersions } from "./fileRename.js";
 import { registerPowerShellRuntime } from "./powerShellRuntime.js";
@@ -19,6 +19,28 @@ let session: {
 } | undefined;
 
 export async function activate(context: ExtensionContext): Promise<void> {
+  context.subscriptions.push(commands.registerCommand("pow.newSpecterConfiguration", async () => {
+    if (!workspace.workspaceFolders?.length) {
+      void window.showErrorMessage("Open a workspace folder before creating a Specter configuration.");
+      return;
+    }
+    const root = workspace.workspaceFolders?.length === 1
+      ? workspace.workspaceFolders[0]
+      : await window.showWorkspaceFolderPick({ placeHolder: "Choose a workspace for the Specter configuration" });
+    if (!root) return;
+
+    const uri = Uri.joinPath(root.uri, "specter.json");
+    if (!await createSpecterConfiguration(uri)) {
+      void window.showErrorMessage("Pow could not create specter.json; the file may already exist.");
+      return;
+    }
+    const document = await workspace.openTextDocument(uri);
+    if (!await document.save()) {
+      void window.showErrorMessage("Pow could not save the Specter configuration.");
+      return;
+    }
+    await window.showTextDocument(document);
+  }));
   let executable = registerPowerShellRuntime(context, next => {
     restarting = (async () => {
       // Startup failures are reported by the caller of start().
@@ -122,6 +144,11 @@ export async function activate(context: ExtensionContext): Promise<void> {
         void window.showErrorMessage(`Pow could not apply the highlighting setting: ${String(error)}`);
       });
     }
+    if (event.affectsConfiguration("pow.specter")) {
+      void publishHighlightingSettings().catch((error: unknown) => {
+        void window.showErrorMessage(`Pow could not apply Specter settings: ${String(error)}`);
+      });
+    }
   }));
   context.subscriptions.push(workspace.onDidOpenTextDocument(document => {
     if (document.languageId === "powershell") {
@@ -131,6 +158,16 @@ export async function activate(context: ExtensionContext): Promise<void> {
   if (hasPowerShellDocuments()) {
     await start();
   }
+}
+
+export async function createSpecterConfiguration(uri: Uri): Promise<boolean> {
+  const edit = new WorkspaceEdit();
+  edit.createFile(uri, { overwrite: false, ignoreIfExists: false });
+  edit.insert(uri, new Position(0, 0), JSON.stringify({
+    $schema: "https://raw.githubusercontent.com/justingrote/pow/main/schemas/specter.schema.json",
+    Rules: {},
+  }, null, 2) + "\n");
+  return workspace.applyEdit(edit);
 }
 
 async function startLanguageClient(context: ExtensionContext, env: NodeJS.ProcessEnv): Promise<void> {
@@ -149,7 +186,7 @@ async function startLanguageClient(context: ExtensionContext, env: NodeJS.Proces
 
   starting = (async () => {
     const { LanguageClient, State, WillRenameFilesRequest } = await import("vscode-languageclient/node");
-    const files = workspace.createFileSystemWatcher("**/*.{ps1,psm1,psd1}");
+    const files = workspace.createFileSystemWatcher("**/{*.ps1,*.psm1,*.psd1,specter.json,.editorconfig}");
     const pending: LanguageClient = new LanguageClient(
       "nativePowerShell",
       "Pow",
@@ -235,6 +272,7 @@ async function startLanguageClient(context: ExtensionContext, env: NodeJS.Proces
 function highlightingSettings() {
   return {
     semanticHighlightingParser: workspace.getConfiguration("pow").get("semanticHighlighting.usePowerShellParser", true),
+    specterConfigurationPath: workspace.getConfiguration("pow").get("specter.configurationPath", ""),
   };
 }
 
