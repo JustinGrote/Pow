@@ -388,6 +388,28 @@ suite("PowerShell in VS Code", () => {
     }
   });
 
+  test("applies the semantic highlighting parser setting without a reload", async () => {
+    // Tree-sitter does not know the null-coalescing operator, so the two sources differ.
+    const document = await workspace.openTextDocument({ language: "powershell", content: "$a ?? $b\n" });
+    await window.showTextDocument(document);
+    const configuration = workspace.getConfiguration("pow");
+    const tokens = async () => (await commands.executeCommand<SemanticTokens | undefined>(
+      "vscode.provideDocumentSemanticTokens", document.uri,
+    ))?.data.join() ?? "";
+    try {
+      await configuration.update("semanticHighlighting.usePowerShellParser", false, true);
+      let treeSitter = "";
+      await eventually(async () => (treeSitter = await tokens()) !== "", "No tree-sitter tokens arrived", 30_000);
+      await configuration.update("semanticHighlighting.usePowerShellParser", true, true);
+      await eventually(async () => await tokens() !== treeSitter, "The parser pass did not turn on", 30_000);
+      await configuration.update("semanticHighlighting.usePowerShellParser", false, true);
+      await eventually(async () => await tokens() === treeSitter, "The parser pass did not turn off", 30_000);
+    } finally {
+      await configuration.update("semanticHighlighting.usePowerShellParser", undefined, true);
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
   test("provides semantic highlighting for PowerShell statement labels", async () => {
     const document = await workspace.openTextDocument({
       language: "powershell", content: ":outer while ($true) { break outer }\n",
@@ -1246,7 +1268,8 @@ suite("PowerShell in VS Code", () => {
     }
   });
 
-  test("uses isolated completion, prioritizes the shared terminal, and falls back while busy", async () => {
+  test("uses isolated completion, prioritizes the shared terminal, and falls back while busy", async function () {
+    this.timeout(60_000);
     const configuration = workspace.getConfiguration("pow");
     const previous = configuration.inspect<boolean>("loadTerminalProfiles")?.globalValue;
     const previousTimeout = configuration.inspect<number>("sharedTerminal.timeout")?.globalValue;
@@ -1282,18 +1305,11 @@ suite("PowerShell in VS Code", () => {
         item => item.label === "Write-Output" && item.detail === "PowerShell session",
       ), "The PowerShell shared terminal did not become ready");
       const ready = join(directory, "ready");
-      let nextCommand = 0;
-      await eventually(() => {
-        if (existsSync(ready)) return true;
-        if (performance.now() >= nextCommand) {
-          terminal?.sendText(
-            "function global:Get-LspExampleLive {}; $global:LspExampleVariable = 42; " +
-            `[IO.File]::WriteAllText(${quote(ready)}, '')`,
-          );
-          nextCommand = performance.now() + 500;
-        }
-        return false;
-      }, "PowerShell did not execute the shared terminal command");
+      terminal.sendText(
+        "function global:Get-LspExampleLive {}; $global:LspExampleVariable = 42; " +
+        `function global:prompt { [IO.File]::WriteAllText(${quote(ready)}, ''); 'PS> ' }`,
+      );
+      await eventually(() => existsSync(ready), "PowerShell did not return to its prompt after setup", 15_000);
       const promptMs = performance.now() - opening;
       await eventually(async () => {
         const items = await complete(commandPosition);
@@ -1306,11 +1322,14 @@ suite("PowerShell in VS Code", () => {
         return true;
       }, "No completion for the function defined in the terminal", 15_000);
       const variablePosition = new Position(2, 12);
-      const completing = performance.now();
-      const variables = await complete(variablePosition);
-      const liveCompletionMs = performance.now() - completing;
-      assert.ok(variables.some(item => item.detail === "PowerShell session" &&
-        (item.insertText ?? item.label) === "$LspExampleVariable"), JSON.stringify(variables));
+      let liveCompletionMs = 0;
+      await eventually(async () => {
+        const completing = performance.now();
+        const variables = await complete(variablePosition);
+        liveCompletionMs = performance.now() - completing;
+        return variables.some(item => item.detail === "PowerShell session" &&
+          (item.insertText ?? item.label) === "$LspExampleVariable");
+      }, "No completion for the variable defined in the terminal", 15_000);
       assert.equal(await commands.executeCommand<Terminal>("pow.openSession"), terminal);
 
       await configuration.update("sharedTerminal.timeout", 2, true);

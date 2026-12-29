@@ -11,8 +11,11 @@ internal sealed class TextSnapshot(int version, string text, PositionEncoding en
     internal Task<AnalysisResponse>? Analysis { get; set; }
     internal Task<RuleFinding[]>? Rules { get; set; }
     internal DiagnosticReport? Diagnostics { get; set; }
-    internal SemanticTokenResult? Tokens { get; set; }
+    internal SemanticTokenResult? Tokens { get; private set; }
     internal SemanticTokenResult? PreviousTokens { get; private set; }
+    private Highlight[]? tokenSource;
+    internal Highlight[]? FastHighlights { get; set; }
+    internal Task? TokenRefresh { get; set; }
     internal Guid? CompletionId { get; set; }
 
     internal static TextSnapshot Apply(TextSnapshot document, int version, TextDocumentChange[] changes)
@@ -61,6 +64,22 @@ internal sealed class TextSnapshot(int version, string text, PositionEncoding en
     {
         var line = Array.BinarySearch(lines, offset);
         return line < 0 ? Math.Max(0, ~line - 1) : line;
+    }
+
+    /// <summary>Gets the full-document tokens, keeping the result ID while the encoded data is unchanged.</summary>
+    internal SemanticTokenResult GetTokens(Highlight[] highlights)
+    {
+        if (highlights != tokenSource)
+        {
+            var data = EncodeHighlights(highlights);
+            if (Tokens is null || !data.AsSpan().SequenceEqual(Tokens.Data))
+            {
+                PreviousTokens = Tokens ?? PreviousTokens;
+                Tokens = new(data, Guid.NewGuid().ToString("N"));
+            }
+            tokenSource = highlights;
+        }
+        return Tokens!;
     }
 
     internal int[] EncodeHighlights(Highlight[] highlights, int from = 0, int to = int.MaxValue)

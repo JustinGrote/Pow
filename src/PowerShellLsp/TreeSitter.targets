@@ -1,0 +1,53 @@
+<Project>
+  <!--
+    Ships a prebuilt tree-sitter runtime and PowerShell grammar next to the native host; nothing is compiled.
+    The runtime is the native asset of the TreeSitter.DotNet package. The grammar is the Node prebuild from npm,
+    an ordinary shared library that only needs Node when its addon entry point is called.
+  -->
+  <PropertyGroup>
+    <_TreeSitterRuntimeVersion>1.3.0</_TreeSitterRuntimeVersion>
+    <_TreeSitterGrammarVersion>0.26.6</_TreeSitterGrammarVersion>
+    <_TreeSitterGrammarSha256>35df8e23ef28715475f9c5cd4e9f9d361aa354c260556ff7cde74ff11b9a1cae</_TreeSitterGrammarSha256>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageDownload Include="TreeSitter.DotNet" Version="[$(_TreeSitterRuntimeVersion)]" />
+  </ItemGroup>
+
+  <Target Name="_DownloadTreeSitterGrammar" Inputs="$(MSBuildThisFileFullPath)" Outputs="$(BaseIntermediateOutputPath)tree-sitter/downloaded">
+    <PropertyGroup>
+      <_TreeSitterDirectory>$([System.IO.Path]::GetFullPath('$(BaseIntermediateOutputPath)tree-sitter/', '$(MSBuildProjectDirectory)'))</_TreeSitterDirectory>
+      <_Tar>tar</_Tar>
+      <_Tar Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(SystemRoot)\System32\tar.exe</_Tar>
+    </PropertyGroup>
+    <DownloadFile SourceUrl="https://registry.npmjs.org/tree-sitter-powershell/-/tree-sitter-powershell-$(_TreeSitterGrammarVersion).tgz"
+      DestinationFolder="$(_TreeSitterDirectory)" DestinationFileName="grammar.tgz" Retries="3" />
+    <VerifyFileHash File="$(_TreeSitterDirectory)grammar.tgz" Hash="$(_TreeSitterGrammarSha256)" />
+    <!-- -m: npm archives carry 1985 timestamps, which would hide an upgrade from PreserveNewest. -->
+    <Exec Command="&quot;$(_Tar)&quot; -xzmf grammar.tgz" WorkingDirectory="$(_TreeSitterDirectory)" />
+    <Touch Files="$(_TreeSitterDirectory)downloaded" AlwaysCreate="true" />
+  </Target>
+
+  <Target Name="_AddTreeSitterLibraries" DependsOnTargets="_DownloadTreeSitterGrammar" BeforeTargets="AssignTargetPaths">
+    <PropertyGroup>
+      <_TreeSitterRid>$(RuntimeIdentifier)</_TreeSitterRid>
+      <_TreeSitterRid Condition="'$(_TreeSitterRid)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</_TreeSitterRid>
+      <_NodePlatform>$(_TreeSitterRid.Replace('win-', 'win32-').Replace('osx-', 'darwin-'))</_NodePlatform>
+      <_LibraryPrefix>lib</_LibraryPrefix>
+      <_LibraryExtension>.so</_LibraryExtension>
+      <_LibraryExtension Condition="$(_TreeSitterRid.StartsWith('osx'))">.dylib</_LibraryExtension>
+      <_LibraryPrefix Condition="$(_TreeSitterRid.StartsWith('win'))"></_LibraryPrefix>
+      <_LibraryExtension Condition="$(_TreeSitterRid.StartsWith('win'))">.dll</_LibraryExtension>
+      <_TreeSitterRuntime>$(NuGetPackageRoot)treesitter.dotnet/$(_TreeSitterRuntimeVersion)/runtimes/$(_TreeSitterRid)/native/$(_LibraryPrefix)tree-sitter$(_LibraryExtension)</_TreeSitterRuntime>
+      <_TreeSitterGrammar>$(BaseIntermediateOutputPath)tree-sitter/package/prebuilds/$(_NodePlatform)/tree-sitter-powershell.node</_TreeSitterGrammar>
+    </PropertyGroup>
+    <Error Condition="!Exists('$(_TreeSitterRuntime)') Or !Exists('$(_TreeSitterGrammar)')"
+      Text="No prebuilt tree-sitter libraries for runtime identifier '$(_TreeSitterRid)'." />
+    <ItemGroup>
+      <Content Include="$(_TreeSitterRuntime)" Link="$(_LibraryPrefix)tree-sitter$(_LibraryExtension)"
+        CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+      <Content Include="$(_TreeSitterGrammar)" Link="$(_LibraryPrefix)tree-sitter-powershell$(_LibraryExtension)"
+        CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+</Project>

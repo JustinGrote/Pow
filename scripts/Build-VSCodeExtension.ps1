@@ -18,7 +18,10 @@ if (-not $platform -or $arch -notin 'x64', 'arm64') {
 }
 $target = "$platform-$arch"
 $nativeHost = if ($IsWindows) { 'pow.exe' } else { 'pow' }
-foreach ($required in $nativeHost, 'module/Pow.psd1', 'module/lib/DebugWorker.dll', 'module/lib/Pow.Module.dll') {
+$libraryPrefix = if ($IsWindows) { '' } else { 'lib' }
+$libraryExtension = if ($IsWindows) { 'dll' } elseif ($IsMacOS) { 'dylib' } else { 'so' }
+$treeSitter = 'tree-sitter', 'tree-sitter-powershell' | ForEach-Object { "$libraryPrefix$_.$libraryExtension" }
+foreach ($required in @($nativeHost) + $treeSitter + 'module/Pow.psd1', 'module/lib/DebugWorker.dll', 'module/lib/Pow.Module.dll') {
     if (-not (Test-Path -LiteralPath (Join-Path $server $required) -PathType Leaf)) {
         throw "The published server directory is missing $required. Publish the native host and PowerShell module first."
     }
@@ -38,7 +41,8 @@ try {
         Copy-Item -LiteralPath $bundle.FullName -Destination $dist
     }
     $runtime = (New-Item -ItemType Directory -Path (Join-Path $staging.FullName 'server')).FullName
-    Copy-Item -LiteralPath (Join-Path $server $nativeHost), (Join-Path $server 'module') -Destination $runtime -Recurse
+    Copy-Item -LiteralPath (Join-Path $server $nativeHost), (Join-Path $server 'ThirdPartyNotices.txt'), (Join-Path $server 'module') -Destination $runtime -Recurse
+    Copy-Item -Path (Join-Path $server '*tree-sitter*') -Destination $runtime
     Copy-Item -LiteralPath (Join-Path $extension 'package.json'), (Join-Path $extension 'README.md') -Destination $staging.FullName
 
     Push-Location -LiteralPath $staging.FullName

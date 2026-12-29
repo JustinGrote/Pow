@@ -117,6 +117,11 @@ export async function activate(context: ExtensionContext): Promise<void> {
         event.affectsConfiguration("pow.sharedTerminal")) {
       updateSession();
     }
+    if (event.affectsConfiguration("pow.semanticHighlighting")) {
+      void publishHighlightingSettings().catch((error: unknown) => {
+        void window.showErrorMessage(`Pow could not apply the highlighting setting: ${String(error)}`);
+      });
+    }
   }));
   context.subscriptions.push(workspace.onDidOpenTextDocument(document => {
     if (document.languageId === "powershell") {
@@ -151,10 +156,12 @@ async function startLanguageClient(context: ExtensionContext, env: NodeJS.Proces
       { command: serverPath(context), options: { env } },
       {
         documentSelector: [{ language: "powershell", scheme: "file" }, { language: "powershell", scheme: "untitled" }],
-        initializationOptions: {
+        // A function, so that an automatic restart reads the current settings.
+        initializationOptions: () => ({
           workspaceDiagnostics: workspace.getConfiguration("pow").get("workspaceDiagnostics", true),
+          ...highlightingSettings(),
           runspaceTimeoutNotification: true,
-        },
+        }),
         synchronize: { fileEvents: files },
         middleware: {
           workspace: {
@@ -223,6 +230,20 @@ async function startLanguageClient(context: ExtensionContext, env: NodeJS.Proces
     await publishSession();
   })().finally(() => { starting = undefined; });
   return starting;
+}
+
+function highlightingSettings() {
+  return {
+    semanticHighlightingParser: workspace.getConfiguration("pow").get("semanticHighlighting.usePowerShellParser", true),
+  };
+}
+
+async function publishHighlightingSettings(): Promise<void> {
+  await starting?.catch(() => undefined);
+  const client = connection?.client;
+  if (client?.isRunning()) {
+    await client.sendNotification("workspace/didChangeConfiguration", { settings: highlightingSettings() });
+  }
 }
 
 async function stopLanguageClient(): Promise<void> {
