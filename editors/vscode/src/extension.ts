@@ -250,8 +250,10 @@ function runspaceRules(): { enabled: boolean; rulePaths: string[] } {
     return { enabled: false, rulePaths: [] };
   }
   const root = workspace.workspaceFolders?.[0]?.uri.fsPath;
-  const rulePaths = settings.get<string[]>("customRulePaths", [])
-    .filter(path => typeof path === "string" && path.length > 0)
+  // Settings files are not schema-checked, so a hand-written single string is accepted too.
+  const configured = settings.get<unknown>("customRulePaths", []);
+  const rulePaths = (Array.isArray(configured) ? configured : [configured])
+    .filter((path): path is string => typeof path === "string" && path.length > 0)
     .map(path => root ? resolve(root, path) : path)
     .filter(path => isAbsolute(path));
   return { enabled: true, rulePaths };
