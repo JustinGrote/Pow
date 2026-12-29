@@ -52,7 +52,8 @@ public sealed partial class NativeServerTests
             Assert.Equal("NoGetDate", finding.GetProperty("code").GetString());
             Assert.Equal("Avoid Get-Date.", finding.GetProperty("message").GetString());
 
-            await server.SendAsync("powershell/setRunspaceRules", null, new { enabled = false, rulePaths = new[] { rules } });
+            // Disabling ignores paths, even ones that are not valid.
+            await server.SendAsync("powershell/setRunspaceRules", null, new { enabled = false, rulePaths = new[] { rules, "relative.psm1" } });
             Assert.Empty(await SpecterDiagnosticsAsync(server, Uri));
 
             // Re-enabling starts a fresh worker, so an edited rule module is reloaded.

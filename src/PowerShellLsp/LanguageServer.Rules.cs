@@ -20,7 +20,8 @@ internal sealed partial class LanguageServer
     public void SetRunspaceRules(RunspaceRulesParams value)
     {
         EnsureRunning();
-        var paths = value.RulePaths ?? [];
+        var paths = value.Enabled ? value.RulePaths ?? [] : [];
+        // Paths are ignored when disabled, so a bad path cannot keep old rules running.
         if (paths.Length > RuleProtocol.MaximumRulePaths ||
             paths.Any(static path => path is not { Length: > 0 and <= 32_767 } || !Path.IsPathFullyQualified(path)))
             throw new LocalRpcException("Rule paths must be absolute.") { ErrorCode = -32602 };
