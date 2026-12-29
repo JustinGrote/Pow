@@ -35,13 +35,14 @@ Describe 'PowerShell terminal completion session' {
         $session = [Diagnostics.Process]::Start($start)
         $request = [PowerShellLsp.Worker.CompletionRequest]::new(1, $secret, 'Get-Chi', 7, $null)
         $none = [Threading.CancellationToken]::None
-        function Connect {
+        function Connect([int] $Timeout = 3000) {
             $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $name, 'InOut', 'Asynchronous')
-            $pipe.Connect(3000)
+            $pipe.Connect($Timeout)
             $pipe
         }
         try {
-            (Connect).Dispose()
+            # The first connection also waits for pwsh to start, which can exceed 3 seconds on busy Windows runners.
+            (Connect 20000).Dispose()
             $pipe = Connect
             [PowerShellLsp.Worker.CompletionProtocol]::SendAsync($pipe, $request, $none).GetAwaiter().GetResult()
             $pipe.Dispose()
@@ -366,8 +367,15 @@ public sealed class NoGetDateCompiled : ScriptRule
             .ToList();
 }
 '@
-        $analyzer = [Pow.Module.RuleAnalysis]::CreateWorkerAnalyzer([string[]]@($dll))
-        $findings = @([Pow.Module.RuleAnalysis]::Analyze($analyzer, "Get-Date`n", $null))
+        # Analyze in a child process: a loaded assembly stays locked on Windows, which would block TestDrive cleanup.
+        $json = & ([Environment]::ProcessPath) -NoProfile -NonInteractive -Command {
+            param($Manifest, $Dll)
+            Import-Module $Manifest
+            $analyzer = [Pow.Module.RuleAnalysis]::CreateWorkerAnalyzer([string[]]@($Dll))
+            ConvertTo-Json -InputObject @([Pow.Module.RuleAnalysis]::Analyze($analyzer, "Get-Date`n", $null)) -Compress
+        } -args (Join-Path $module 'Pow.psd1'), $dll 2>$null
+        $LASTEXITCODE | Should -Be 0
+        $findings = @($json | ConvertFrom-Json)
 
         $findings.Code | Should -Be 'NoGetDateCompiled'
         $findings[0].Start | Should -Be 0
