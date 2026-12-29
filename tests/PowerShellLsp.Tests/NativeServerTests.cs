@@ -809,6 +809,33 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task FormattingReturnsSpecterWhitespaceCorrections()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        const string text = "$value=1\n";
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, languageId = "powershell", text } });
+
+        var edits = (await server.RequestAsync("textDocument/formatting", new
+        {
+            textDocument = new { uri = Uri },
+            options = new { tabSize = 4, insertSpaces = true },
+        })).EnumerateArray().Select(static edit => new
+        {
+            Start = edit.GetProperty("range").GetProperty("start").GetProperty("character").GetInt32(),
+            End = edit.GetProperty("range").GetProperty("end").GetProperty("character").GetInt32(),
+            NewText = edit.GetProperty("newText").GetString()!,
+        }).ToArray();
+
+        string formatted = text;
+        foreach (var edit in edits.Reverse())
+            formatted = formatted.Remove(edit.Start, edit.End - edit.Start).Insert(edit.Start, edit.NewText);
+        Assert.Equal("$value = 1\n", formatted);
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
     public async Task EditorsWithoutPullDiagnosticsReceiveOnlyCurrentVersionAndClearOnClose()
     {
         await using var server = new NativeServer();

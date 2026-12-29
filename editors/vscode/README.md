@@ -34,7 +34,7 @@ On a PowerShell class name or an explicit type reference such as `[Child]`, use 
 
 Use **Rename Symbol** on a function declaration or its bare call in a script or untitled buffer to update the same document. Choose a verb-noun name. The server declines renames when it finds a conflict, another unresolved mention, or a dynamic invocation it cannot account for. It does not rename exports or callers in other files.
 
-Use **Format Document** or **Format Selection** to normalize indentation inside PowerShell blocks and parentheses using the editor's tab settings. Formatting preserves literal and here-string content, skips continued lines, and does not change spacing within statements.
+Use **Format Document** or **Format Selection** to apply Specter's runspace-free formatting rules, including indentation, whitespace, brace placement, casing, and trailing-whitespace cleanup. Indentation follows the editor's tab settings. Formatting uses static analysis and does not execute scripts or load modules; rules that require a PowerShell runspace are skipped.
 
 On a lone missing delimiter diagnostic, use **Quick Fix** to insert a closing brace, parenthesis, or index bracket at the end of the file. The server checks that the edit clears the error; review the placement before keeping it.
 

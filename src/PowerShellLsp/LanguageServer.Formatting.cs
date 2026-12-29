@@ -111,7 +111,7 @@ internal sealed partial class LanguageServer
                 foreach (var edit in response.Edits)
                 {
                     if (edit.Start < previousEnd || edit.End < edit.Start || edit.End > snapshot.Text.Length ||
-                        edit.NewText.Any(static character => character is not (' ' or '\t')))
+                        edit.NewText is null)
                         throw new InvalidDataException("PowerShell returned an invalid formatting edit.");
                     previousEnd = edit.End;
                     edits.Add(new(snapshot.Range(edit.Start, edit.End), edit.NewText));

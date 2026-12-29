@@ -17,7 +17,7 @@ public sealed class StartStaticWorkerCommand : PSCmdlet
         {
             if (request.Formatting is { } formatting)
             {
-                var formatted = PowerShellFormatting.Format(request.Text, formatting);
+                var formatted = RuleAnalysis.FormatBuiltin(request.Text, formatting);
                 AnalysisProtocol.SendFormattingResponse(output, formatted);
                 continue;
             }
