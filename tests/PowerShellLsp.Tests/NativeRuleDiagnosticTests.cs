@@ -93,6 +93,40 @@ public sealed partial class NativeServerTests
     }
 
     [Fact]
+    public async Task SpecterRulesDoNotReadDscSchemaFiles()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var root = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"dsc-rules-{Guid.NewGuid():N}"));
+        try
+        {
+            string path = Path.Combine(root.FullName, "Sample.psm1");
+            // A FIFO blocks any reader until a writer opens it.
+            using (var mkfifo = System.Diagnostics.Process.Start("mkfifo", Path.Combine(root.FullName, "Sample.schema.mof")))
+                await mkfifo.WaitForExitAsync();
+            string text = """
+                function Get-TargetResource { param([Parameter(Mandatory)] [string] $Name) @{} }
+                function Set-TargetResource { param([Parameter(Mandatory)] [string] $Name) }
+                function Test-TargetResource { param([Parameter(Mandatory)] [string] $Name) $true }
+
+                """;
+            await File.WriteAllTextAsync(path, text);
+            string uri = new Uri(path).AbsoluteUri;
+            await using var server = new NativeServer();
+            await server.InitializeAsync();
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri, version = 1, text, languageId = "powershell" } });
+
+            await SpecterDiagnosticsAsync(server, uri).WaitAsync(TimeSpan.FromSeconds(30));
+            await server.ShutdownAsync();
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task WorkspaceDiagnosticsIncludeSpecterFindingsForClosedFilesByDefault()
     {
         var root = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"workspace-rules-{Guid.NewGuid():N}"));

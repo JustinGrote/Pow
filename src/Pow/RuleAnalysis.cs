@@ -12,20 +12,27 @@ namespace Pow.Module;
 /// <summary>Runs Specter rules over a static parse. Shared by the native host and the rule worker.</summary>
 public static class RuleAnalysis
 {
-    // These rules read files from disk: the saved script instead of the open buffer, or any path a manifest names.
+    // These rules read files from disk: the saved script instead of the open buffer, or other paths
+    // a manifest or DSC resource layout names. Rules absent from the configuration run enabled.
     private static readonly string[] DiskReadingRules =
-        ["PS/UseBOMForUnicodeEncodedFile", "PS/UseUTF8EncodingForHelpFile", "PS/UseToExportFieldsInManifest"];
+    [
+        "PS/UseBOMForUnicodeEncodedFile", "PS/UseUTF8EncodingForHelpFile", "PS/UseToExportFieldsInManifest",
+        "PSDSC/DscTestsPresent", "PSDSC/DscExamplesPresent", "PSDSC/UseIdenticalMandatoryParametersForDSC",
+    ];
 
     /// <summary>Built-in rules that need no runspace and read only the given text, for the native host.</summary>
     public static ScriptAnalyzer CreateStaticAnalyzer() =>
         CreateBuilder(RunspaceRuleSelection.RunspaceFree)
-            .AddBuiltinRules(Default.RuleConfiguration.ToDictionary(
-                static rule => rule.Key,
-                static rule => DiskReadingRules.Contains(rule.Key, StringComparer.OrdinalIgnoreCase)
-                    ? new CommonConfiguration(enable: false)
-                    : rule.Value,
-                StringComparer.OrdinalIgnoreCase))
+            .AddBuiltinRules(HostRuleConfiguration())
             .Build();
+
+    private static Dictionary<string, IRuleConfiguration?> HostRuleConfiguration()
+    {
+        var configuration = new Dictionary<string, IRuleConfiguration?>(Default.RuleConfiguration, StringComparer.OrdinalIgnoreCase);
+        foreach (var rule in DiskReadingRules)
+            configuration[rule] = new CommonConfiguration(enable: false);
+        return configuration;
+    }
 
     /// <summary>
     /// Rules loaded from paths, for the rule worker. The native host cannot load rule assemblies, so every
