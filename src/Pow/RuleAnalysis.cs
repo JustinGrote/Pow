@@ -11,21 +11,31 @@ namespace Pow.Module;
 /// <summary>Runs Specter rules over a static parse. Shared by the native host and the rule worker.</summary>
 public static class RuleAnalysis
 {
-    public static ScriptAnalyzer CreateAnalyzer(RunspaceRuleSelection selection, IEnumerable<string>? rulePaths = null)
+    /// <summary>Built-in rules that need no runspace, for the native host.</summary>
+    public static ScriptAnalyzer CreateStaticAnalyzer() =>
+        CreateBuilder(RunspaceRuleSelection.RunspaceFree).AddBuiltinRules().Build();
+
+    /// <summary>
+    /// Rules loaded from paths, for the rule worker. The native host cannot load rule assemblies, so every
+    /// rule from a path runs here, runspace-free or not. No built-in rule needs a runspace.
+    /// </summary>
+    public static ScriptAnalyzer CreateWorkerAnalyzer(IEnumerable<string> rulePaths)
     {
-        var builder = new ScriptAnalyzerBuilder()
+        var builder = CreateBuilder(RunspaceRuleSelection.All);
+        foreach (var path in rulePaths)
+            builder.AddRulesFromPath(path);
+        return builder.Build();
+    }
+
+    private static ScriptAnalyzerBuilder CreateBuilder(RunspaceRuleSelection selection) =>
+        new ScriptAnalyzerBuilder()
             .WithLogger(StandardErrorLogger.Instance)
             // Rule paths come only from an explicit setting in a trusted workspace. Specter's ownership
             // check rejects ordinary files on systems with a group-writable umask.
             .WithExternalRulePolicy(ExternalRulePolicy.Unrestricted)
             .WithRuleComponentProvider(static components => components.UseBuiltinDatabase())
             .WithRuleExecutorFactory(new SequentialRuleExecutorFactory())
-            .WithRunspaceRuleSelection(selection)
-            .AddBuiltinRules();
-        foreach (var path in rulePaths ?? [])
-            builder.AddRulesFromPath(path);
-        return builder.Build();
-    }
+            .WithRunspaceRuleSelection(selection);
 
     public static RuleFinding[] Analyze(ScriptAnalyzer analyzer, string text, string? path)
     {

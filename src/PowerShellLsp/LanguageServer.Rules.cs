@@ -8,7 +8,7 @@ using StreamJsonRpc;
 internal sealed partial class LanguageServer
 {
     // Built-in rules that need no runspace run here, in the native host, on a static parse.
-    private static readonly Lazy<ScriptAnalyzer> StaticRules = new(() => RuleAnalysis.CreateAnalyzer(RunspaceRuleSelection.RunspaceFree));
+    private static readonly Lazy<ScriptAnalyzer> StaticRules = new(RuleAnalysis.CreateStaticAnalyzer);
     private static readonly Lock StaticRulesGate = new();
     // Null disables runspace rules. Only a trusted client enables them.
     private string[]? runspaceRulePaths;
@@ -51,7 +51,7 @@ internal sealed partial class LanguageServer
 
     private async Task<RuleFinding[]> AnalyzeRulesAsync(string text, string? path, string[]? rulePaths, CancellationToken token)
     {
-        var findings = await Task.Run(() => AnalyzeStaticRules(text, path), token);
+        var findings = await Task.Run(() => AnalyzeStaticRules(text, path, token), token);
         if (rulePaths is null)
             return findings;
 
@@ -71,12 +71,20 @@ internal sealed partial class LanguageServer
         }
     }
 
-    private static RuleFinding[] AnalyzeStaticRules(string text, string? path)
+    private static RuleFinding[] AnalyzeStaticRules(string text, string? path, CancellationToken token)
     {
         try
         {
             lock (StaticRulesGate)
+            {
+                // Snapshots that became obsolete while waiting for the gate skip the run.
+                token.ThrowIfCancellationRequested();
                 return RuleAnalysis.Analyze(StaticRules.Value, text, path);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw;
         }
         // Specter isolates rule failures; anything escaping it must not fail the diagnostic request.
         catch (Exception ex)

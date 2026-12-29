@@ -234,6 +234,13 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
             {
                 if (obsolete.IsCancellationRequested)
                     throw new LocalRpcException("The document changed.") { ErrorCode = -32801 };
+                // A runspace-rule setting change replaced the rule results this request waited for.
+                if (document.Rules != rules)
+                    throw new LocalRpcException("PowerShell rule settings changed.")
+                    {
+                        ErrorCode = -32802,
+                        ErrorData = new DiagnosticCancellationData(true),
+                    };
                 var report = GetDocumentDiagnosticReport(document, result, findings);
                 return report.ResultId == value.PreviousResultId ? new("unchanged", report.ResultId, null) : report;
             }
@@ -316,7 +323,8 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
             Task sending;
             lock (documents)
             {
-                if (obsolete.IsCancellationRequested)
+                // A runspace-rule setting change already started a newer publish.
+                if (obsolete.IsCancellationRequested || snapshot.Rules != rules)
                     return;
                 sending = PublishDiagnosticsAsync(new(uri, diagnostics, includeDiagnosticVersion ? snapshot.Version : null));
             }

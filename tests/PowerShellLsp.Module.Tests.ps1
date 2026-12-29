@@ -344,4 +344,33 @@ function HasOwn($Name) { $Name }
         $uses.Where({ $_.Start -eq $script.LastIndexOf('$Other') }) | Should -HaveCount 1
         $uses.Where({ $_.Declaration.Start -eq $script.IndexOf('$Name') }) | Should -HaveCount ($limit - 1)
     }
+
+    It 'runs compiled custom rules without the runspace marker in the rule worker' {
+        $lib = Join-Path $module 'lib'
+        $dll = Join-Path $TestDrive 'CompiledRule.dll'
+        Add-Type -IgnoreWarnings -WarningAction Ignore -OutputAssembly $dll -ReferencedAssemblies (Join-Path $lib 'Specter.Api.dll'), System.Management.Automation, System.Linq, System.Collections, System.Runtime -TypeDefinition @'
+using System.Collections.Generic;
+using System.Linq;
+using System.Management.Automation.Language;
+using Specter;
+using Specter.Rules;
+
+[Rule("NoGetDateCompiled", "Avoid Get-Date.")]
+public sealed class NoGetDateCompiled : ScriptRule
+{
+    public NoGetDateCompiled(RuleInfo ruleInfo) : base(ruleInfo) { }
+
+    public override IEnumerable<ScriptDiagnostic> AnalyzeScript(Ast ast, IReadOnlyList<Token> tokens, string scriptPath) =>
+        ast.FindAll(node => node is CommandAst command && command.GetCommandName() == "Get-Date", true)
+            .Select(node => (ScriptDiagnostic)CreateDiagnostic("Avoid Get-Date.", node))
+            .ToList();
+}
+'@
+        $analyzer = [Pow.Module.RuleAnalysis]::CreateWorkerAnalyzer([string[]]@($dll))
+        $findings = @([Pow.Module.RuleAnalysis]::Analyze($analyzer, "Get-Date`n", $null))
+
+        $findings.Code | Should -Be 'NoGetDateCompiled'
+        $findings[0].Start | Should -Be 0
+        $findings[0].End | Should -Be 8
+    }
 }

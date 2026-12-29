@@ -67,7 +67,7 @@ public sealed class StartRuleWorkerCommand : PSCmdlet
                 {
                     loadedPaths = request.RulePaths;
                     analyzer = null;
-                    analyzer = RuleAnalysis.CreateAnalyzer(Specter.RunspaceRuleSelection.RunspaceRequired, request.RulePaths);
+                    analyzer = RuleAnalysis.CreateWorkerAnalyzer(request.RulePaths);
                 }
                 findings = RuleAnalysis.Analyze(analyzer, request.Text, request.Path);
             }
