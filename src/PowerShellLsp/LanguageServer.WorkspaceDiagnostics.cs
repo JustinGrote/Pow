@@ -52,11 +52,11 @@ internal sealed partial class LanguageServer
         string[] roots;
         KeyValuePair<string, TextSnapshot>[] open;
         Dictionary<string, DiskDiagnostic> cached;
-        string[]? rulePaths;
+        RunspaceRules? runspace;
         lock (documents)
         {
             token.ThrowIfCancellationRequested();
-            rulePaths = runspaceRulePaths;
+            runspace = runspaceRules;
             roots = [.. workspaceFolders];
             open = [.. documents];
             cached = new(diagnostics.Disk, WorkspaceSymbolIndex.PathComparer);
@@ -124,7 +124,7 @@ internal sealed partial class LanguageServer
                 var result = await worker.ExchangeAsync(
                     (stream, cancellation) => AnalysisProtocol.SendRequestAsync(stream, text, cancellation),
                     AnalysisProtocol.ReceiveResponseAsync, token);
-                var findings = await AnalyzeRulesAsync(text, path, rulePaths, token);
+                var findings = await AnalyzeRulesAsync(text, path, runspace, token);
                 var snapshot = new TextSnapshot(0, text, positionEncoding);
                 entry = new(fingerprint, GetDocumentDiagnosticReport(snapshot, result, findings));
             }

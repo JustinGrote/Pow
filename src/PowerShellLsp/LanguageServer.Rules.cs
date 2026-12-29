@@ -11,7 +11,10 @@ internal sealed partial class LanguageServer
     private static readonly Lazy<ScriptAnalyzer> StaticRules = new(RuleAnalysis.CreateStaticAnalyzer);
     private static readonly Lock StaticRulesGate = new();
     // Null disables runspace rules. Only a trusted client enables them.
-    private string[]? runspaceRulePaths;
+    private RunspaceRules? runspaceRules;
+
+    // Changed is canceled when the settings change, so queued worker requests for old settings drop out.
+    private sealed record RunspaceRules(string[] Paths, CancellationTokenSource Changed);
 
     [JsonRpcMethod("powershell/setRunspaceRules", UseSingleObjectParameterDeserialization = true)]
     public void SetRunspaceRules(RunspaceRulesParams value)
@@ -22,12 +25,14 @@ internal sealed partial class LanguageServer
             paths.Any(static path => path is not { Length: > 0 and <= 32_767 } || !Path.IsPathFullyQualified(path)))
             throw new LocalRpcException("Rule paths must be absolute.") { ErrorCode = -32602 };
 
-        string[]? next = value.Enabled ? paths : null;
+        // No built-in rule needs a runspace, so without rule paths there is nothing for the worker to run.
+        string[]? next = value.Enabled && paths.Length > 0 ? paths : null;
         lock (documents)
         {
-            if (next is null ? runspaceRulePaths is null : runspaceRulePaths?.SequenceEqual(next, StringComparer.Ordinal) == true)
+            if (next is null ? runspaceRules is null : runspaceRules?.Paths.SequenceEqual(next, StringComparer.Ordinal) == true)
                 return;
-            runspaceRulePaths = next;
+            runspaceRules?.Changed.Cancel();
+            runspaceRules = next is null ? null : new(next, new());
             // A fresh worker reloads rule modules and assemblies, which a running process cannot unload.
             ruleWorker.Reset();
             foreach (var document in documents.Values)
@@ -47,23 +52,29 @@ internal sealed partial class LanguageServer
     private Task<RuleFinding[]> AnalyzeRules(TextSnapshot snapshot, string? path, CancellationToken obsolete)
     {
         if (snapshot.Rules is null or { IsFaulted: true } or { IsCanceled: true })
-            snapshot.Rules = AnalyzeRulesAsync(snapshot.Text, path, runspaceRulePaths, obsolete);
+            snapshot.Rules = AnalyzeRulesAsync(snapshot.Text, path, runspaceRules, obsolete);
         return snapshot.Rules;
     }
 
-    private async Task<RuleFinding[]> AnalyzeRulesAsync(string text, string? path, string[]? rulePaths, CancellationToken token)
+    private async Task<RuleFinding[]> AnalyzeRulesAsync(string text, string? path, RunspaceRules? rules, CancellationToken token)
     {
         var findings = await Task.Run(() => AnalyzeStaticRules(text, path, token), token);
-        if (rulePaths is null)
+        if (rules is null)
             return findings;
 
         try
         {
-            var request = new RuleRequest(RuleProtocol.Version, text, path, rulePaths);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, rules.Changed.Token);
+            var request = new RuleRequest(RuleProtocol.Version, text, path, rules.Paths);
             var reply = await ruleWorker.ExchangeAsync(
                 (stream, cancellation) => RuleProtocol.SendAsync(stream, request, cancellation),
-                RuleProtocol.ReceiveReplyAsync, token);
+                RuleProtocol.ReceiveReplyAsync, linked.Token);
             return [.. findings, .. reply.Findings.Where(finding => finding.End <= text.Length)];
+        }
+        // Callers discard results for replaced settings.
+        catch (OperationCanceledException) when (rules.Changed.IsCancellationRequested && !token.IsCancellationRequested)
+        {
+            return findings;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or TimeoutException or
                                    Win32Exception or MessagePackSerializationException)
