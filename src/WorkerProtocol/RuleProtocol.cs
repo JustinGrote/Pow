@@ -17,6 +17,8 @@ public static class RuleProtocol
     public const int Version = 1;
     public const int MaximumRulePaths = 64;
     public const int MaximumFindings = 4096;
+    public const int MaximumCodeLength = 512;
+    public const int MaximumMessageLength = 8192;
     private static readonly MessagePackSerializer Serializer = new();
 
     public static Task SendAsync(Stream stream, RuleRequest request, CancellationToken token) =>
@@ -42,7 +44,7 @@ public static class RuleProtocol
             ?? throw new EndOfStreamException("No PowerShell rule response was received.");
         var reply = Serializer.Deserialize<RuleReply>(frame);
         if (reply is not { Version: Version, Findings.Length: <= MaximumFindings } ||
-            reply.Findings.Any(static item => item is not { Start: >= 0, Code.Length: > 0 and <= 512, Message.Length: <= 8192, Severity: >= 1 and <= 4 } ||
+            reply.Findings.Any(static item => item is not { Start: >= 0, Code.Length: > 0 and <= MaximumCodeLength, Message.Length: <= MaximumMessageLength, Severity: >= 1 and <= 4 } ||
                 item.End < item.Start || item.End > AnalysisProtocol.MaximumTextLength))
             throw new InvalidDataException("Invalid PowerShell rule response.");
         return reply;

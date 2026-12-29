@@ -373,4 +373,22 @@ public sealed class NoGetDateCompiled : ScriptRule
         $findings[0].Start | Should -Be 0
         $findings[0].End | Should -Be 8
     }
+
+    It 'truncates custom rule messages to the rule protocol limit' {
+        $rule = Join-Path $TestDrive 'LongMessageRule.psm1'
+        Set-Content -LiteralPath $rule -Value @'
+function Measure-LongMessage {
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param([Parameter(Mandatory)][System.Management.Automation.Language.ScriptBlockAst]$ScriptBlockAst)
+    [pscustomobject]@{ Message = 'x' * 9000; Extent = $ScriptBlockAst.Extent; RuleName = 'LongMessage'; Severity = 'Warning' }
+}
+Export-ModuleMember -Function Measure-LongMessage
+'@
+        $analyzer = [Pow.Module.RuleAnalysis]::CreateWorkerAnalyzer([string[]]@($rule))
+        $findings = @([Pow.Module.RuleAnalysis]::Analyze($analyzer, "Get-Date`n", $null))
+
+        $findings.Count | Should -Be 1
+        $findings[0].Message.Length | Should -Be ([PowerShellLsp.Worker.RuleProtocol]::MaximumMessageLength)
+    }
 }

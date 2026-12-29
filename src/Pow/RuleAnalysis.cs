@@ -43,13 +43,13 @@ public static class RuleAnalysis
             return [];
 
         return analyzer.AnalyzeScript(ast, tokens, path)
-            .Where(static diagnostic => diagnostic.Rule is not null)
+            .Where(static diagnostic => diagnostic.Rule is { Name.Length: > 0 })
             .Take(RuleProtocol.MaximumFindings)
             .Select(diagnostic => new RuleFinding(
                 Math.Min(diagnostic.ScriptExtent.StartOffset, text.Length),
                 Math.Clamp(diagnostic.ScriptExtent.EndOffset, Math.Min(diagnostic.ScriptExtent.StartOffset, text.Length), text.Length),
-                diagnostic.Rule!.Name,
-                diagnostic.Message,
+                Truncate(diagnostic.Rule!.Name, RuleProtocol.MaximumCodeLength),
+                Truncate(diagnostic.Message ?? "", RuleProtocol.MaximumMessageLength),
                 diagnostic.Severity switch
                 {
                     DiagnosticSeverity.Information => 3,
@@ -58,6 +58,9 @@ public static class RuleAnalysis
                 }))
             .ToArray();
     }
+
+    // Custom rules can return any text; the host rejects a whole reply with an oversized field.
+    private static string Truncate(string value, int length) => value.Length <= length ? value : value[..length];
 
     private sealed class StandardErrorLogger : IAnalysisLogger
     {
