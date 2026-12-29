@@ -452,7 +452,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
             foreach (var added in value.Event.Added)
                 AddWorkspaceFolder(added.Uri);
             InvalidateWorkspace();
-            workspaceDiagnosticState?.Disk.Clear();
+            workspaceDiagnosticState?.Discard();
         }
     }
 
@@ -468,9 +468,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
         {
             InvalidateWorkspace();
             workspaceIndex?.Invalidate(changed);
-            if (workspaceDiagnosticState is { } diagnostics)
-                foreach (var path in changed)
-                    diagnostics.Disk.Remove(path);
+            workspaceDiagnosticState?.Discard(changed);
         }
     }
 

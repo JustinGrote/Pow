@@ -40,7 +40,7 @@ internal sealed partial class LanguageServer
                 document.Rules = null;
                 document.Diagnostics = null;
             }
-            workspaceDiagnosticState?.Disk.Clear();
+            workspaceDiagnosticState?.Discard();
             InvalidateWorkspace();
             if (pushDiagnostics)
                 foreach (var (uri, document) in documents)

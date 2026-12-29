@@ -77,7 +77,7 @@ public sealed partial class NativeServerTests
             await File.WriteAllTextAsync(rules, """
                 function Measure-Slow {
                     param([System.Management.Automation.Language.ScriptBlockAst] $ScriptBlockAst)
-                    Start-Sleep -Seconds 30
+                    [System.Threading.Thread]::Sleep(30000)
                 }
                 Export-ModuleMember -Function Measure-Slow
                 """);
@@ -160,6 +160,50 @@ public sealed partial class NativeServerTests
         finally
         {
             root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task CanceledWorkspaceDiagnosticsKeepFinishedFiles()
+    {
+        var parent = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"workspace-partial-{Guid.NewGuid():N}"));
+        try
+        {
+            var root = parent.CreateSubdirectory("workspace");
+            string log = Path.Combine(parent.FullName, "runs.log");
+            string rules = Path.Combine(parent.FullName, "SlowRule.psm1");
+            await File.WriteAllTextAsync(rules, $$"""
+                function Measure-Slow {
+                    param([System.Management.Automation.Language.ScriptBlockAst] $ScriptBlockAst)
+                    [System.IO.File]::AppendAllText('{{log}}', $ScriptBlockAst.Extent.Text.Trim() + [System.Environment]::NewLine)
+                    [System.Threading.Thread]::Sleep(3000)
+                }
+                Export-ModuleMember -Function Measure-Slow
+                """);
+            await File.WriteAllTextAsync(Path.Combine(root.FullName, "a.ps1"), "1\n");
+            await File.WriteAllTextAsync(Path.Combine(root.FullName, "b.ps1"), "2\n");
+            await using var server = new NativeServer();
+            await InitializeWorkspaceDiagnosticsAsync(server, [root], optIn: null);
+            await server.SendAsync("powershell/setRunspaceRules", null, new { enabled = true, rulePaths = new[] { rules } });
+
+            // Cancel while the second file is being analyzed.
+            await server.SendAsync("workspace/diagnostic", 100, new { previousResultIds = Array.Empty<object>() });
+            using (var wait = new CancellationTokenSource(TimeSpan.FromSeconds(60)))
+                while (!File.Exists(log) || File.ReadAllLines(log).Length < 2)
+                    await Task.Delay(50, wait.Token);
+            await server.SendAsync("$/cancelRequest", null, new { id = 100 });
+            Assert.Equal(-32800, (await ReadResponseAsync(server, 100)).GetProperty("error").GetProperty("code").GetInt32());
+
+            Assert.Equal(2, (await server.RequestAsync("workspace/diagnostic", new { previousResultIds = Array.Empty<object>() }))
+                .GetProperty("items").GetArrayLength());
+            string[] runs = File.ReadAllLines(log);
+            Assert.Equal(3, runs.Length);
+            Assert.Equal(runs[1], runs[2]);
+            await server.ShutdownAsync();
+        }
+        finally
+        {
+            parent.Delete(recursive: true);
         }
     }
 

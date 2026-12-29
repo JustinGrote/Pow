@@ -53,6 +53,7 @@ internal sealed partial class LanguageServer
         KeyValuePair<string, TextSnapshot>[] open;
         Dictionary<string, DiskDiagnostic> cached;
         RunspaceRules? runspace;
+        int generation;
         lock (documents)
         {
             token.ThrowIfCancellationRequested();
@@ -60,6 +61,7 @@ internal sealed partial class LanguageServer
             roots = [.. workspaceFolders];
             open = [.. documents];
             cached = new(diagnostics.Disk, WorkspaceSymbolIndex.PathComparer);
+            generation = diagnostics.Generation;
         }
 
         var previous = new Dictionary<string, PreviousDiagnosticResult>(WorkspaceSymbolIndex.PathComparer);
@@ -127,6 +129,12 @@ internal sealed partial class LanguageServer
                 var findings = await AnalyzeRulesAsync(text, path, runspace, token);
                 var snapshot = new TextSnapshot(0, text, positionEncoding);
                 entry = new(fingerprint, GetDocumentDiagnosticReport(snapshot, result, findings));
+                // Cache each file as it finishes, so a scan canceled by an edit does not discard the work.
+                lock (documents)
+                {
+                    if (generation == diagnostics.Generation)
+                        diagnostics.Disk[path] = entry;
+                }
             }
             disk.Add(path, entry);
             paths.Add(path);
@@ -154,7 +162,8 @@ internal sealed partial class LanguageServer
                 }
             }
             diagnostics.Reported = paths;
-            diagnostics.Disk = disk;
+            if (generation == diagnostics.Generation)
+                diagnostics.Disk = disk;
         }
         return new([.. items]);
 
@@ -180,5 +189,17 @@ internal sealed partial class LanguageServer
         internal readonly SemaphoreSlim Gate = new(1, 1);
         internal Dictionary<string, DiskDiagnostic> Disk = new(WorkspaceSymbolIndex.PathComparer);
         internal HashSet<string> Reported = new(WorkspaceSymbolIndex.PathComparer);
+        // Changes whenever cached entries are discarded, so scans that started earlier do not store stale entries.
+        internal int Generation;
+
+        internal void Discard(IEnumerable<string>? paths = null)
+        {
+            Generation++;
+            if (paths is null)
+                Disk.Clear();
+            else
+                foreach (var path in paths)
+                    Disk.Remove(path);
+        }
     }
 }
