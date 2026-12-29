@@ -7,6 +7,7 @@ internal sealed class PowerShellWorker(string command, TimeSpan requestTimeout, 
     private readonly CancellationTokenSource lifetime = new();
     private Process? process;
     private Task? stderr;
+    private volatile bool resetPending;
 
     internal async Task<T> ExchangeAsync<T>(Func<Stream, CancellationToken, Task> send,
         Func<Stream, CancellationToken, Task<T>> receive, CancellationToken cancellationToken)
@@ -16,6 +17,7 @@ internal sealed class PowerShellWorker(string command, TimeSpan requestTimeout, 
         try
         {
             waiting.Token.ThrowIfCancellationRequested();
+            await StopIfResetPendingAsync();
             var deadline = requestTimeout;
             if (process is null || process.HasExited)
             {
@@ -51,6 +53,36 @@ internal sealed class PowerShellWorker(string command, TimeSpan requestTimeout, 
         {
             gate.Release();
         }
+    }
+
+    /// <summary>Stops the process after any in-flight request; the next request starts a fresh one.</summary>
+    internal void Reset()
+    {
+        resetPending = true;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await gate.WaitAsync(lifetime.Token);
+                try
+                {
+                    await StopIfResetPendingAsync();
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException) { }
+        });
+    }
+
+    private async Task StopIfResetPendingAsync()
+    {
+        if (!resetPending)
+            return;
+        resetPending = false;
+        await StopAsync();
     }
 
     public async ValueTask DisposeAsync()

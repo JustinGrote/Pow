@@ -54,6 +54,11 @@ public sealed partial class NativeServerTests
 
             await server.SendAsync("powershell/setRunspaceRules", null, new { enabled = false, rulePaths = new[] { rules } });
             Assert.Empty(await SpecterDiagnosticsAsync(server, Uri));
+
+            // Re-enabling starts a fresh worker, so an edited rule module is reloaded.
+            await File.WriteAllTextAsync(rules, (await File.ReadAllTextAsync(rules)).Replace("Avoid Get-Date.", "Edited rule."));
+            await server.SendAsync("powershell/setRunspaceRules", null, new { enabled = true, rulePaths = new[] { rules } });
+            Assert.Equal("Edited rule.", Assert.Single(await SpecterDiagnosticsAsync(server, Uri)).GetProperty("message").GetString());
             await server.ShutdownAsync();
         }
         finally

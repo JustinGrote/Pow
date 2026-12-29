@@ -28,6 +28,8 @@ internal sealed partial class LanguageServer
             if (next is null ? runspaceRulePaths is null : runspaceRulePaths?.SequenceEqual(next, StringComparer.Ordinal) == true)
                 return;
             runspaceRulePaths = next;
+            // A fresh worker reloads rule modules and assemblies, which a running process cannot unload.
+            ruleWorker.Reset();
             foreach (var document in documents.Values)
             {
                 document.Rules = null;
