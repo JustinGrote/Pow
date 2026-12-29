@@ -21,6 +21,12 @@ public sealed class StartStaticWorkerCommand : PSCmdlet
                 AnalysisProtocol.SendFormattingResponse(output, formatted);
                 continue;
             }
+            if (request.Rules is { } rules)
+            {
+                var findings = RuleAnalysis.AnalyzeBuiltin(request.Text, rules.Path);
+                RuleProtocol.SendAsync(output, new RuleReply(RuleProtocol.Version, findings), default).GetAwaiter().GetResult();
+                continue;
+            }
             var response = GetPowAnalysisCommand.Analyze(request.Text, request.SymbolsOnly,
                 request.IncludeOutline, request.IncludeLabels);
             AnalysisProtocol.SendResponse(output, response);
@@ -45,6 +51,39 @@ public sealed class StartCompletionWorkerCommand : PSCmdlet
     {
         Console.SetOut(Console.Error);
         PowerShellCompletion.Run(Console.OpenStandardInput(), Console.OpenStandardOutput());
+    }
+}
+
+[Cmdlet(VerbsLifecycle.Start, "RuleWorker")]
+public sealed class StartRuleWorkerCommand : PSCmdlet
+{
+    protected override void ProcessRecord()
+    {
+        Console.SetOut(Console.Error);
+        var input = Console.OpenStandardInput();
+        var output = Console.OpenStandardOutput();
+        string[]? loadedPaths = null;
+        Specter.ScriptAnalyzer? analyzer = null;
+        while (RuleProtocol.ReadRequest(input) is { } request)
+        {
+            RuleFinding[] findings;
+            try
+            {
+                if (analyzer is null || !loadedPaths!.SequenceEqual(request.RulePaths, StringComparer.Ordinal))
+                {
+                    loadedPaths = request.RulePaths;
+                    analyzer = null;
+                    analyzer = RuleAnalysis.CreateWorkerAnalyzer(request.RulePaths);
+                }
+                findings = RuleAnalysis.Analyze(analyzer, request.Text, request.Path);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"PowerShell rule analysis failed ({ex.GetType().Name}: {ex.Message}).");
+                findings = [];
+            }
+            RuleProtocol.SendAsync(output, new RuleReply(RuleProtocol.Version, findings), default).GetAwaiter().GetResult();
+        }
     }
 }
 

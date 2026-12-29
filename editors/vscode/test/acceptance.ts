@@ -7,11 +7,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { CodeActionKind, commands, debug, DiagnosticSeverity, DocumentHighlightKind, extensions, FoldingRangeKind, FunctionBreakpoint, languages, Location, Position, Range, Selection, SourceBreakpoint, SymbolKind, Uri, window, workspace, WorkspaceEdit } from "vscode";
+import { CodeActionKind, commands, debug, DiagnosticSeverity, DocumentHighlightKind, extensions, FoldingRangeKind, FunctionBreakpoint, Location, Position, Range, Selection, SourceBreakpoint, SymbolKind, Uri, window, workspace, WorkspaceEdit } from "vscode";
 import type { CallHierarchyIncomingCall, CallHierarchyItem, CallHierarchyOutgoingCall, CodeAction, CodeLens, CompletionList, DebugSession, DocumentHighlight, DocumentLink, DocumentSymbol, FoldingRange, InlineValue, InlayHint, QuickPickItem, SemanticTokens, SemanticTokensLegend, SignatureHelp, SymbolInformation, Terminal, TextEdit, TypeHierarchyItem } from "vscode";
 import { matchesOpenDocumentVersions } from "../src/fileRename.js";
 import { downloadedPowerShell, installPowerShellRelease, listPowerShellReleases } from "../src/powerShellReleases.js";
-import { diagnosticsWhen } from "./diagnostics.js";
+import { diagnosticsWhen, serverDiagnostics, specterDiagnostics, useRunspaceRules, writeGetDateRule } from "./diagnostics.js";
 import { eventually } from "./eventually.js";
 
 async function retryCanceled<T>(action: () => Thenable<T>): Promise<T> {
@@ -54,7 +54,7 @@ suite("PowerShell in VS Code", () => {
       console.log(`[pow-benchmark] open-to-diagnostic-ms=${firstDiagnosticMs.toFixed(2)}`);
     }
 
-    const [diagnostic] = languages.getDiagnostics(document.uri);
+    const [diagnostic] = serverDiagnostics(document.uri);
     const actions = await commands.executeCommand<CodeAction[]>("vscode.executeCodeActionProvider",
       document.uri, diagnostic.range, CodeActionKind.QuickFix.value);
     const fix = actions.find(action => action.title === "Insert closing brace at end of file");
@@ -317,6 +317,46 @@ suite("PowerShell in VS Code", () => {
     }
   });
 
+  test("reports Specter lint findings without a runspace", async () => {
+    const document = await workspace.openTextDocument({ language: "powershell", content: "gci\n" });
+    const reported = diagnosticsWhen(document.uri, count => count > 0, specterDiagnostics);
+    await window.showTextDocument(document);
+    try {
+      await reported;
+      const finding = specterDiagnostics(document.uri).find(diagnostic => diagnostic.code === "AvoidUsingCmdletAliases");
+      assert.ok(finding, "Missing AvoidUsingCmdletAliases finding");
+      assert.deepEqual([finding.range.start.line, finding.range.start.character, finding.range.end.character], [0, 0, 3]);
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
+  test("runs custom runspace rules from a workspace-relative path when enabled", async function () {
+    this.timeout(60_000);
+    const root = workspace.workspaceFolders?.[0]?.uri.fsPath;
+    assert.ok(root);
+    const directory = await mkdtemp(join(root, ".pow-rules-"));
+    await writeGetDateRule(directory);
+    const restore = await useRunspaceRules(true, [join(directory.slice(root.length + 1), "GetDateRule.psm1")]);
+    const document = await workspace.openTextDocument({ language: "powershell", content: "Get-Date\n" });
+    await window.showTextDocument(document);
+    try {
+      // Rule settings changes do not refresh pulled diagnostics, so edits trigger new pulls.
+      const end = performance.now() + 45_000;
+      while (!specterDiagnostics(document.uri).some(diagnostic => diagnostic.code === "NoGetDate")) {
+        assert.ok(performance.now() < end, "The custom runspace rule did not report a finding");
+        const edit = new WorkspaceEdit();
+        edit.insert(document.uri, new Position(1, 0), " ");
+        await workspace.applyEdit(edit);
+        await delay(1000);
+      }
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+      await restore();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   test("explains deferred parsing and suppresses live completion until the buffer is safe to parse", async () => {
     const document = await workspace.openTextDocument({
       language: "powershell", content: "# using module example\nfunction Get-Sample {}\nWrite-Outp\n",
@@ -325,7 +365,7 @@ suite("PowerShell in VS Code", () => {
     const editor = await window.showTextDocument(document);
     try {
       await reported;
-      const [diagnostic] = languages.getDiagnostics(document.uri);
+      const [diagnostic] = serverDiagnostics(document.uri);
       assert.equal(diagnostic.source, "Pow");
       assert.equal(diagnostic.severity, DiagnosticSeverity.Information);
       assert.match(diagnostic.message, /Static analysis was skipped/);
@@ -461,7 +501,7 @@ suite("PowerShell in VS Code", () => {
       await window.showTextDocument(document);
       try {
         await initial;
-        const [diagnostic] = languages.getDiagnostics(document.uri);
+        const [diagnostic] = serverDiagnostics(document.uri);
         const actions = await commands.executeCommand<CodeAction[]>("vscode.executeCodeActionProvider",
           document.uri, diagnostic.range, CodeActionKind.QuickFix.value);
         const fix = actions.find(action => action.title === `Insert closing ${kind} at end of file`);

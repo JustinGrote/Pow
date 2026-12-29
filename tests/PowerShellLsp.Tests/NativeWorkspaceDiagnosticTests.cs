@@ -3,12 +3,12 @@ using System.Text.Json;
 public sealed partial class NativeServerTests
 {
     [Theory]
-    [InlineData(true, true, null, false)]
+    [InlineData(true, true, null, true)]
     [InlineData(true, true, false, false)]
     [InlineData(true, false, true, false)]
     [InlineData(false, true, true, false)]
     [InlineData(true, true, true, true)]
-    public async Task WorkspaceDiagnosticsNegotiateOnlyForOptedInPullClients(
+    public async Task WorkspaceDiagnosticsNegotiateForPullClientsUnlessOptedOut(
         bool document, bool workspace, bool? optIn, bool enabled)
     {
         await using var server = new NativeServer(pwshPath: "no-such-powershell-executable");

@@ -35,13 +35,14 @@ Describe 'PowerShell terminal completion session' {
         $session = [Diagnostics.Process]::Start($start)
         $request = [PowerShellLsp.Worker.CompletionRequest]::new(1, $secret, 'Get-Chi', 7, $null)
         $none = [Threading.CancellationToken]::None
-        function Connect {
+        function Connect([int] $Timeout = 3000) {
             $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $name, 'InOut', 'Asynchronous')
-            $pipe.Connect(3000)
+            $pipe.Connect($Timeout)
             $pipe
         }
         try {
-            (Connect).Dispose()
+            # The first connection also waits for pwsh to start, which can exceed 3 seconds on busy Windows runners.
+            (Connect 20000).Dispose()
             $pipe = Connect
             [PowerShellLsp.Worker.CompletionProtocol]::SendAsync($pipe, $request, $none).GetAwaiter().GetResult()
             $pipe.Dispose()
@@ -343,5 +344,59 @@ function HasOwn($Name) { $Name }
         $uses | Should -HaveCount $limit
         $uses.Where({ $_.Start -eq $script.LastIndexOf('$Other') }) | Should -HaveCount 1
         $uses.Where({ $_.Declaration.Start -eq $script.IndexOf('$Name') }) | Should -HaveCount ($limit - 1)
+    }
+
+    It 'runs compiled custom rules without the runspace marker in the rule worker' {
+        $lib = Join-Path $module 'lib'
+        $dll = Join-Path $TestDrive 'CompiledRule.dll'
+        Add-Type -IgnoreWarnings -WarningAction Ignore -OutputAssembly $dll -ReferencedAssemblies (Join-Path $lib 'Specter.Api.dll'), System.Management.Automation, System.Linq, System.Collections, System.Runtime -TypeDefinition @'
+using System.Collections.Generic;
+using System.Linq;
+using System.Management.Automation.Language;
+using Specter;
+using Specter.Rules;
+
+[Rule("NoGetDateCompiled", "Avoid Get-Date.")]
+public sealed class NoGetDateCompiled : ScriptRule
+{
+    public NoGetDateCompiled(RuleInfo ruleInfo) : base(ruleInfo) { }
+
+    public override IEnumerable<ScriptDiagnostic> AnalyzeScript(Ast ast, IReadOnlyList<Token> tokens, string scriptPath) =>
+        ast.FindAll(node => node is CommandAst command && command.GetCommandName() == "Get-Date", true)
+            .Select(node => (ScriptDiagnostic)CreateDiagnostic("Avoid Get-Date.", node))
+            .ToList();
+}
+'@
+        # Analyze in a child process: a loaded assembly stays locked on Windows, which would block TestDrive cleanup.
+        $json = & ([Environment]::ProcessPath) -NoProfile -NonInteractive -Command {
+            param($Manifest, $Dll)
+            Import-Module $Manifest
+            $analyzer = [Pow.Module.RuleAnalysis]::CreateWorkerAnalyzer([string[]]@($Dll))
+            ConvertTo-Json -InputObject @([Pow.Module.RuleAnalysis]::Analyze($analyzer, "Get-Date`n", $null)) -Compress
+        } -args (Join-Path $module 'Pow.psd1'), $dll 2>$null
+        $LASTEXITCODE | Should -Be 0
+        $findings = @($json | ConvertFrom-Json)
+
+        $findings.Code | Should -Be 'NoGetDateCompiled'
+        $findings[0].Start | Should -Be 0
+        $findings[0].End | Should -Be 8
+    }
+
+    It 'truncates custom rule messages to the rule protocol limit' {
+        $rule = Join-Path $TestDrive 'LongMessageRule.psm1'
+        Set-Content -LiteralPath $rule -Value @'
+function Measure-LongMessage {
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param([Parameter(Mandatory)][System.Management.Automation.Language.ScriptBlockAst]$ScriptBlockAst)
+    [pscustomobject]@{ Message = 'x' * 9000; Extent = $ScriptBlockAst.Extent; RuleName = 'LongMessage'; Severity = 'Warning' }
+}
+Export-ModuleMember -Function Measure-LongMessage
+'@
+        $analyzer = [Pow.Module.RuleAnalysis]::CreateWorkerAnalyzer([string[]]@($rule))
+        $findings = @([Pow.Module.RuleAnalysis]::Analyze($analyzer, "Get-Date`n", $null))
+
+        $findings.Count | Should -Be 1
+        $findings[0].Message.Length | Should -Be ([PowerShellLsp.Worker.RuleProtocol]::MaximumMessageLength)
     }
 }

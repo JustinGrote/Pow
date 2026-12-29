@@ -5,7 +5,7 @@ using PowerShellLsp.Worker;
 using StreamJsonRpc;
 
 [GenerateShape(IncludeMethods = MethodShapeFlags.PublicInstance)]
-internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCompletionClient isolatedCompletion,
+internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCompletionClient isolatedCompletion, PowerShellWorker ruleWorker,
     Func<PublishDiagnosticsParams, Task> publishDiagnostics, Func<JsonElement, WorkDoneProgressValue, Task> sendProgress,
     Func<string, LspRange?, bool, CancellationToken, Task<ShowDocumentResult>> showDocument, TerminalEditorServer terminalEditor)
 {
@@ -53,10 +53,11 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
         var diagnostic = value.Capabilities.TextDocument?.Diagnostic;
         pushDiagnostics = diagnostic is null;
         markupDiagnosticMessages = diagnostic?.MarkupMessageSupport == true;
+        // Workspace diagnostics are on unless the client opts out to analyze only open files.
         if (!pushDiagnostics && value.Capabilities.Workspace?.Diagnostics is not null &&
-            value.InitializationOptions.ValueKind == JsonValueKind.Object &&
-            value.InitializationOptions.TryGetProperty("workspaceDiagnostics", out var optIn) &&
-            optIn.ValueKind == JsonValueKind.True)
+            !(value.InitializationOptions.ValueKind == JsonValueKind.Object &&
+              value.InitializationOptions.TryGetProperty("workspaceDiagnostics", out var optIn) &&
+              optIn.ValueKind == JsonValueKind.False))
             workspaceDiagnosticState = new();
         includeDiagnosticVersion = value.Capabilities.TextDocument?.PublishDiagnostics?.VersionSupport == true;
         canShowDocuments = value.Capabilities.Window?.ShowDocument?.Support == true;
@@ -220,21 +221,46 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
     }
 
     [JsonRpcMethod("textDocument/diagnostic", UseSingleObjectParameterDeserialization = true)]
-    public Task<DiagnosticReport> Diagnostics(DocumentDiagnosticParams value, CancellationToken cancellationToken) =>
-        WithAnalysisAsync(new(value.TextDocument), (document, result) =>
+    public async Task<DiagnosticReport> Diagnostics(DocumentDiagnosticParams value, CancellationToken cancellationToken)
+    {
+        var path = LocalPath(value.TextDocument.Uri);
+        var (document, result, rules, obsolete) = await WithAnalysisAsync(new(value.TextDocument), (document, result) =>
+            (document, result, AnalyzeRules(document, path, document.Obsolete.Token), document.Obsolete.Token),
+            cancellationToken, value.WorkDoneToken);
+        try
         {
-            var report = GetDocumentDiagnosticReport(document, result);
-            return report.ResultId == value.PreviousResultId ? new("unchanged", report.ResultId, null) : report;
-        }, cancellationToken, value.WorkDoneToken);
+            var findings = await rules.WaitAsync(cancellationToken);
+            lock (documents)
+            {
+                if (obsolete.IsCancellationRequested)
+                    throw new LocalRpcException("The document changed.") { ErrorCode = -32801 };
+                // A runspace-rule setting change replaced the rule results this request waited for.
+                if (document.Rules != rules)
+                    throw new LocalRpcException("PowerShell rule settings changed.")
+                    {
+                        ErrorCode = -32802,
+                        ErrorData = new DiagnosticCancellationData(true),
+                    };
+                var report = GetDocumentDiagnosticReport(document, result, findings);
+                return report.ResultId == value.PreviousResultId ? new("unchanged", report.ResultId, null) : report;
+            }
+        }
+        catch (OperationCanceledException) when (obsolete.IsCancellationRequested)
+        {
+            throw new LocalRpcException("The document changed.") { ErrorCode = -32801 };
+        }
+    }
 
-    private DiagnosticReport GetDocumentDiagnosticReport(TextSnapshot document, AnalysisResponse result) =>
-        document.Diagnostics ??= new("full", Guid.NewGuid().ToString("N"), GetDiagnostics(document, result, markupDiagnosticMessages));
+    private DiagnosticReport GetDocumentDiagnosticReport(TextSnapshot document, AnalysisResponse result, RuleFinding[] rules) =>
+        document.Diagnostics ??= new("full", Guid.NewGuid().ToString("N"), GetDiagnostics(document, result, rules, markupDiagnosticMessages));
 
-    private static Diagnostic[] GetDiagnostics(TextSnapshot document, AnalysisResponse result, bool markupMessages) =>
+    private static Diagnostic[] GetDiagnostics(TextSnapshot document, AnalysisResponse result, RuleFinding[] rules, bool markupMessages) =>
         result.Diagnostics.Select(d => d.Code == AnalysisProtocol.StaticParseDeferredCode
             ? new Diagnostic(document.Range(d.Start, d.End), d.Code, markupMessages ? StaticParseDeferredMarkup : d.Message,
                 Severity: 3, Source: "Pow")
-            : new Diagnostic(document.Range(d.Start, d.End), d.Code, d.Message)).ToArray();
+            : new Diagnostic(document.Range(d.Start, d.End), d.Code, d.Message))
+        .Concat(rules.Select(f => new Diagnostic(document.Range(f.Start, f.End), f.Code, f.Message, f.Severity, "Specter")))
+        .ToArray();
 
     private async ValueTask<WorkDoneProgress> BeginWorkDoneProgressAsync(JsonElement token, string title)
     {
@@ -285,11 +311,20 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
                 analysis = Analyze(snapshot, obsolete);
             }
 
-            var diagnostics = GetDiagnostics(snapshot, await analysis.WaitAsync(obsolete), markupMessages: false);
-            Task sending;
+            var result = await analysis.WaitAsync(obsolete);
+            Task<RuleFinding[]> rules;
             lock (documents)
             {
                 if (obsolete.IsCancellationRequested)
+                    return;
+                rules = AnalyzeRules(snapshot, LocalPath(uri), obsolete);
+            }
+            var diagnostics = GetDiagnostics(snapshot, result, await rules.WaitAsync(obsolete), markupMessages: false);
+            Task sending;
+            lock (documents)
+            {
+                // A runspace-rule setting change already started a newer publish.
+                if (obsolete.IsCancellationRequested || snapshot.Rules != rules)
                     return;
                 sending = PublishDiagnosticsAsync(new(uri, diagnostics, includeDiagnosticVersion ? snapshot.Version : null));
             }
@@ -417,7 +452,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
             foreach (var added in value.Event.Added)
                 AddWorkspaceFolder(added.Uri);
             InvalidateWorkspace();
-            workspaceDiagnosticState?.Disk.Clear();
+            workspaceDiagnosticState?.Discard();
         }
     }
 
@@ -433,9 +468,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
         {
             InvalidateWorkspace();
             workspaceIndex?.Invalidate(changed);
-            if (workspaceDiagnosticState is { } diagnostics)
-                foreach (var path in changed)
-                    diagnostics.Disk.Remove(path);
+            workspaceDiagnosticState?.Discard(changed);
         }
     }
 
@@ -1076,18 +1109,12 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
     private static void Invalidate(TextSnapshot snapshot)
     {
         snapshot.Obsolete.Cancel();
-        if (snapshot.Analysis is { IsCompleted: false } running)
+        Task[] pending = [.. new Task?[] { snapshot.Analysis, snapshot.Rules }.OfType<Task>()];
+        // Keep the token source alive while work that observes it is still running.
+        _ = Task.WhenAll(pending).ContinueWith(all =>
         {
-            _ = running.ContinueWith(task =>
-            {
-                _ = task.Exception;
-                snapshot.Obsolete.Dispose();
-            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-        }
-        else
-        {
-            _ = snapshot.Analysis?.Exception;
+            _ = all.Exception;
             snapshot.Obsolete.Dispose();
-        }
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 }

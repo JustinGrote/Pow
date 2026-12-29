@@ -226,6 +226,7 @@ internal sealed record InlineCompletionContext(JsonElement? SelectedCompletionIn
 internal sealed record InlineCompletionItem(string InsertText, LspRange Range);
 internal sealed record TextEdit(LspRange Range, string NewText) : DocumentEdit(Range);
 internal sealed record CompletionSessionParams(string? PipeName, string? Secret, bool Isolated);
+internal sealed record RunspaceRulesParams(bool Enabled, string[]? RulePaths);
 internal sealed record EditorSessionParams(string? PipeName, string? TokenHash);
 internal sealed record CodeActionOptions(string[] CodeActionKinds,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CodeActionKindDocumentation[]? Documentation);
@@ -305,6 +306,7 @@ internal sealed record SnippetString(string Value)
 [JsonSerializable(typeof(InlineCompletionParams))]
 [JsonSerializable(typeof(InlineCompletionItem[]))]
 [JsonSerializable(typeof(CompletionSessionParams))]
+[JsonSerializable(typeof(RunspaceRulesParams))]
 [JsonSerializable(typeof(EditorSessionParams))]
 [JsonSerializable(typeof(CodeActionParams))]
 [JsonSerializable(typeof(CodeAction[]))]

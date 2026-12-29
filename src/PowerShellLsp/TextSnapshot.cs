@@ -9,6 +9,7 @@ internal sealed class TextSnapshot(int version, string text, PositionEncoding en
     internal string Text => text;
     internal CancellationTokenSource Obsolete { get; } = new();
     internal Task<AnalysisResponse>? Analysis { get; set; }
+    internal Task<RuleFinding[]>? Rules { get; set; }
     internal DiagnosticReport? Diagnostics { get; set; }
     internal SemanticTokenResult? Tokens { get; set; }
     internal SemanticTokenResult? PreviousTokens { get; private set; }

@@ -1,8 +1,8 @@
 import { strict as assert } from "node:assert";
 import { rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { commands, DiagnosticSeverity, extensions, languages, Uri, window, workspace } from "vscode";
-import { diagnosticsWhen } from "./diagnostics.js";
+import { commands, DiagnosticSeverity, extensions, Uri, window, workspace } from "vscode";
+import { diagnosticsWhen, serverDiagnostics } from "./diagnostics.js";
 
 suite("PowerShell workspace diagnostics in VS Code", () => {
   test("finds and clears syntax diagnostics for a file that was never opened", async () => {
@@ -25,7 +25,7 @@ suite("PowerShell workspace diagnostics in VS Code", () => {
       await window.showTextDocument(active);
       await diagnosticsWhen(file, count => count === 1);
       assertClosed();
-      const [diagnostic] = languages.getDiagnostics(file);
+      const [diagnostic] = serverDiagnostics(file);
       assert.equal(diagnostic.source, "PowerShell");
       assert.equal(diagnostic.code, "MissingEndCurlyBrace");
       assert.equal(diagnostic.severity, DiagnosticSeverity.Error);

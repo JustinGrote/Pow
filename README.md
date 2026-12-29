@@ -40,11 +40,13 @@ The [CI workflow](.github/workflows/ci.yml) builds and tests the installed packa
 
 In a trusted workspace, run **Pow: Open Shared Terminal** to opt into live completion or attach the debugger to the same runspace. See the [VS Code extension guide](editors/vscode/README.md) for setup, profile settings, and limits.
 
-### Opt into workspace diagnostics
+### Workspace diagnostics and Specter rules
 
-Set `"pow.workspaceDiagnostics": true` in VS Code and reload the window. By default, syntax diagnostics are limited to open buffers. With this setting enabled, the Problems view can also show syntax errors in unopened PowerShell files. For other LSP clients, send `"initializationOptions": { "workspaceDiagnostics": true }` on `initialize` and restart the client after changing it. The client must advertise `textDocument.diagnostic` and `workspace.diagnostics` and send `workspace/diagnostic` requests.
+Diagnostics include syntax errors and findings from the vendored [Specter](src/Specter/README.md) analyzer. By default, the server offers workspace pull diagnostics, so the Problems view also covers unopened PowerShell files. To analyze only open files, set `"pow.workspaceDiagnostics": false` in VS Code and reload the window. Other LSP clients can send `"initializationOptions": { "workspaceDiagnostics": false }` on `initialize`. Workspace diagnostics require a client that advertises `textDocument.diagnostic` and `workspace.diagnostics` and sends `workspace/diagnostic` requests.
 
-The server scans only in response to that request. It uses unsaved workspace buffers in preference to disk, skips symlinks for disk analysis, and shares the workspace search scan limits (up to 512 files, 256 KiB per file, 8 MiB total). It does not import referenced modules, run scripts, or run analyzer rules.
+The server scans only in response to that request. It uses unsaved workspace buffers in preference to disk, skips symlinks for disk analysis, and shares the workspace search scan limits (up to 512 files, 256 KiB per file, 8 MiB total). It does not import referenced modules or run scripts.
+
+Specter rules that do not need a PowerShell runspace run in the existing static analysis worker (`Start-StaticWorker`) on a static parse, without creating a runspace; the native host does not load PowerShell or Specter. Built-in rules that read files from disk instead of the buffer (`UseBOMForUnicodeEncodedFile`, `UseUTF8EncodingForHelpFile`, `UseToExportFieldsInManifest`, `DscTestsPresent`, `DscExamplesPresent`, and `UseIdenticalMandatoryParametersForDSC`) are skipped. Rules that need a runspace run only after the client sends `powershell/setRunspaceRules` with `{ "enabled": true, "rulePaths": [...] }`; VS Code does this from `pow.analysis.enableRunspaceRules` and `pow.analysis.customRulePaths` in trusted workspaces. Those rules run in a separate `Start-RuleWorker` PowerShell process. Rule paths must be absolute. Every rule from a custom path runs in the rule worker, so the static worker never loads user code. Specter's `[RequiresRunspace]` attribute marks compiled rules that need a runspace; PowerShell rule modules always count as needing one.
 
 ### Neovim
 
