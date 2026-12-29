@@ -43,7 +43,7 @@
         "pow.analysis.enableRunspaceRules": {
           "type": "boolean",
           "default": false,
-          "description": "In trusted workspaces, also run Specter rules that need a PowerShell runspace, including PowerShell custom rule modules. Rules that need no runspace always run in the language server. No built-in rule needs a runspace, so this has no effect without pow.analysis.customRulePaths."
+          "description": "In trusted workspaces, also run Specter rules that need a PowerShell runspace, including PowerShell custom rule modules. Rules that need no runspace always run, without a runspace. No built-in rule needs a runspace, so this has no effect without pow.analysis.customRulePaths."
         },
         "pow.analysis.customRulePaths": {
           "type": "array",

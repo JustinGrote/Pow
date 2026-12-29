@@ -6,31 +6,11 @@
     <PublishAot>true</PublishAot>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <TrimmerSingleWarn>false</TrimmerSingleWarn>
-    <!-- The PowerShell parser, Specter, and their dependencies are not annotated for trimming. Their warnings collapse to IL2104/IL3053 per assembly. -->
-    <WarningsNotAsErrors>$(WarningsNotAsErrors);IL2104;IL3053</WarningsNotAsErrors>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="StreamJsonRpc" Version="2.26.154" />
-    <!-- The host uses the parser and AST only. It never creates a runspace. -->
-    <PackageReference Include="System.Management.Automation" Version="7.4.22" />
     <ProjectReference Include="../WorkerProtocol/WorkerProtocol.csproj" />
-    <ProjectReference Include="../Specter/Specter/Specter.csproj" />
-    <Compile Include="../DebugWorker/StaticPowerShellParser.cs" Link="Shared/%(Filename)%(Extension)" />
-    <Compile Include="../Pow/RuleAnalysis.cs" Link="Shared/%(Filename)%(Extension)" />
-    <TrimmerRootAssembly Include="Specter.Api" />
-    <TrimmerRootAssembly Include="Specter.Rules.Builtin" />
     <None Include="../../module/*" Link="module/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
     <InternalsVisibleTo Include="PowerShellLsp.Tests" />
   </ItemGroup>
-  <Target Name="CollapseThirdPartyTrimWarnings" BeforeTargets="PrepareForILLink;IlcCompile" AfterTargets="_ComputeManagedAssemblyToLink">
-    <!-- Applies to ILC only: unreached SMA module-loading paths read Assembly.Location. The compiler's analyzer still checks pow. -->
-    <PropertyGroup>
-      <NoWarn>$(NoWarn);IL3000</NoWarn>
-    </PropertyGroup>
-    <ItemGroup>
-      <ManagedAssemblyToLink Condition="'%(Filename)' != 'pow' and '%(Filename)' != 'WorkerProtocol'">
-        <TrimmerSingleWarn>true</TrimmerSingleWarn>
-      </ManagedAssemblyToLink>
-    </ItemGroup>
-  </Target>
 </Project>

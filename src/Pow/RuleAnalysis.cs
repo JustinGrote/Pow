@@ -9,7 +9,7 @@ using Specter.Rules.Builtin;
 
 namespace Pow.Module;
 
-/// <summary>Runs Specter rules over a static parse. Shared by the native host and the rule worker.</summary>
+/// <summary>Runs Specter rules over a static parse, in the static worker and the rule worker.</summary>
 public static class RuleAnalysis
 {
     // These rules read files from disk: the saved script instead of the open buffer, or other paths
@@ -20,7 +20,9 @@ public static class RuleAnalysis
         "PSDSC/DscTestsPresent", "PSDSC/DscExamplesPresent", "PSDSC/UseIdenticalMandatoryParametersForDSC",
     ];
 
-    /// <summary>Built-in rules that need no runspace and read only the given text, for the native host.</summary>
+    private static readonly Lazy<ScriptAnalyzer> Builtin = new(CreateStaticAnalyzer);
+
+    /// <summary>Built-in rules that need no runspace and read only the given text, for the static worker.</summary>
     public static ScriptAnalyzer CreateStaticAnalyzer() =>
         CreateBuilder(RunspaceRuleSelection.RunspaceFree)
             .AddBuiltinRules(HostRuleConfiguration())
@@ -35,8 +37,8 @@ public static class RuleAnalysis
     }
 
     /// <summary>
-    /// Rules loaded from paths, for the rule worker. The native host cannot load rule assemblies, so every
-    /// rule from a path runs here, runspace-free or not. No built-in rule needs a runspace.
+    /// Rules loaded from paths, for the rule worker. Every rule from a path runs here, runspace-free or not,
+    /// so the static worker never loads user code. No built-in rule needs a runspace.
     /// </summary>
     public static ScriptAnalyzer CreateWorkerAnalyzer(IEnumerable<string> rulePaths)
     {
@@ -55,6 +57,20 @@ public static class RuleAnalysis
             .WithRuleComponentProvider(static components => components.UseBuiltinDatabase())
             .WithRuleExecutorFactory(new SequentialRuleExecutorFactory())
             .WithRunspaceRuleSelection(selection);
+
+    /// <summary>Built-in findings; rule failures are logged and yield no findings rather than failing the worker.</summary>
+    public static RuleFinding[] AnalyzeBuiltin(string text, string? path)
+    {
+        try
+        {
+            return Analyze(Builtin.Value, text, path);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"PowerShell rule analysis failed ({ex.GetType().Name}).");
+            return [];
+        }
+    }
 
     public static RuleFinding[] Analyze(ScriptAnalyzer analyzer, string text, string? path)
     {

@@ -1,15 +1,10 @@
 using System.ComponentModel;
 using Nerdbank.MessagePack;
-using Pow.Module;
 using PowerShellLsp.Worker;
-using Specter;
 using StreamJsonRpc;
 
 internal sealed partial class LanguageServer
 {
-    // Built-in rules that need no runspace run here, in the native host, on a static parse.
-    private static readonly Lazy<ScriptAnalyzer> StaticRules = new(RuleAnalysis.CreateStaticAnalyzer);
-    private static readonly Lock StaticRulesGate = new();
     // Null disables runspace rules. Only a trusted client enables them.
     private RunspaceRules? runspaceRules;
 
@@ -59,7 +54,7 @@ internal sealed partial class LanguageServer
 
     private async Task<RuleFinding[]> AnalyzeRulesAsync(string text, string? path, RunspaceRules? rules, CancellationToken token)
     {
-        var findings = await Task.Run(() => AnalyzeStaticRules(text, path, token), token);
+        var findings = await AnalyzeBuiltinRulesAsync(text, path, token);
         if (rules is null)
             return findings;
 
@@ -85,23 +80,18 @@ internal sealed partial class LanguageServer
         }
     }
 
-    private static RuleFinding[] AnalyzeStaticRules(string text, string? path, CancellationToken token)
+    // Built-in rules need no runspace; the static worker runs them so the native host never loads PowerShell.
+    private async Task<RuleFinding[]> AnalyzeBuiltinRulesAsync(string text, string? path, CancellationToken token)
     {
         try
         {
-            lock (StaticRulesGate)
-            {
-                // Snapshots that became obsolete while waiting for the gate skip the run.
-                token.ThrowIfCancellationRequested();
-                return RuleAnalysis.Analyze(StaticRules.Value, text, path);
-            }
+            var reply = await worker.ExchangeAsync(
+                (stream, cancellation) => AnalysisProtocol.SendRulesRequestAsync(stream, text, path, cancellation),
+                RuleProtocol.ReceiveReplyAsync, token);
+            return [.. reply.Findings.Where(finding => finding.End <= text.Length)];
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
-        {
-            throw;
-        }
-        // Specter isolates rule failures; anything escaping it must not fail the diagnostic request.
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or TimeoutException or
+                                   Win32Exception or MessagePackSerializationException)
         {
             Console.Error.WriteLine($"PowerShell rule analysis failed ({ex.GetType().Name}).");
             return [];

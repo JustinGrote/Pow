@@ -21,6 +21,12 @@ public sealed class StartStaticWorkerCommand : PSCmdlet
                 AnalysisProtocol.SendFormattingResponse(output, formatted);
                 continue;
             }
+            if (request.Rules is { } rules)
+            {
+                var findings = RuleAnalysis.AnalyzeBuiltin(request.Text, rules.Path);
+                RuleProtocol.SendAsync(output, new RuleReply(RuleProtocol.Version, findings), default).GetAwaiter().GetResult();
+                continue;
+            }
             var response = GetPowAnalysisCommand.Analyze(request.Text, request.SymbolsOnly,
                 request.IncludeOutline, request.IncludeLabels);
             AnalysisProtocol.SendResponse(output, response);
