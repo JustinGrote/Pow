@@ -68,6 +68,43 @@ public sealed partial class NativeServerTests
     }
 
     [Fact]
+    public async Task PendingDiagnosticsRetriggerWhenRunspaceRuleSettingsChange()
+    {
+        var root = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"runspace-retrigger-{Guid.NewGuid():N}"));
+        try
+        {
+            string rules = Path.Combine(root.FullName, "SlowRule.psm1");
+            await File.WriteAllTextAsync(rules, """
+                function Measure-Slow {
+                    param([System.Management.Automation.Language.ScriptBlockAst] $ScriptBlockAst)
+                    Start-Sleep -Seconds 30
+                }
+                Export-ModuleMember -Function Measure-Slow
+                """);
+
+            await using var server = new NativeServer();
+            await server.InitializeAsync();
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri = Uri, version = 1, text = "gci\n", languageId = "powershell" } });
+            await server.SendAsync("powershell/setRunspaceRules", null, new { enabled = true, rulePaths = new[] { rules } });
+            await server.SendAsync("textDocument/diagnostic", 100, new { textDocument = new { uri = Uri } });
+            await Task.Delay(TimeSpan.FromSeconds(1));
+            await server.SendAsync("powershell/setRunspaceRules", null, new { enabled = false, rulePaths = Array.Empty<string>() });
+
+            var error = (await ReadResponseAsync(server, 100).WaitAsync(TimeSpan.FromSeconds(20))).GetProperty("error");
+            Assert.Equal(-32802, error.GetProperty("code").GetInt32());
+            Assert.True(error.GetProperty("data").GetProperty("retriggerRequest").GetBoolean());
+            Assert.Equal("AvoidUsingCmdletAliases",
+                Assert.Single(await SpecterDiagnosticsAsync(server, Uri)).GetProperty("code").GetString());
+            await server.ShutdownAsync();
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task SpecterRulesDoNotReadFilesNamedByManifests()
     {
         var root = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"manifest-rules-{Guid.NewGuid():N}"));

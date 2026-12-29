@@ -8,6 +8,8 @@ internal sealed class PowerShellWorker(string command, TimeSpan requestTimeout, 
     private Process? process;
     private Task? stderr;
     private volatile bool resetPending;
+    // Canceled by Reset, which discards the process, so an in-flight reply need not be read.
+    private CancellationTokenSource abandon = new();
 
     internal async Task<T> ExchangeAsync<T>(Func<Stream, CancellationToken, Task> send,
         Func<Stream, CancellationToken, Task<T>> receive, CancellationToken cancellationToken)
@@ -17,6 +19,7 @@ internal sealed class PowerShellWorker(string command, TimeSpan requestTimeout, 
         try
         {
             waiting.Token.ThrowIfCancellationRequested();
+            var abandoned = Volatile.Read(ref abandon).Token;
             await StopIfResetPendingAsync();
             var deadline = requestTimeout;
             if (process is null || process.HasExited)
@@ -28,7 +31,7 @@ internal sealed class PowerShellWorker(string command, TimeSpan requestTimeout, 
             }
 
             // Finish reading an in-flight reply to keep the stream synchronized after request cancellation.
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, abandoned);
             timeout.CancelAfter(deadline);
             try
             {
@@ -36,6 +39,11 @@ internal sealed class PowerShellWorker(string command, TimeSpan requestTimeout, 
                 var response = await receive(process.StandardOutput.BaseStream, timeout.Token);
                 waiting.Token.ThrowIfCancellationRequested();
                 return response;
+            }
+            catch (OperationCanceledException) when (abandoned.IsCancellationRequested && !lifetime.IsCancellationRequested)
+            {
+                await StopAsync();
+                throw new OperationCanceledException(abandoned);
             }
             catch (OperationCanceledException) when (timeout.IsCancellationRequested)
             {
@@ -55,10 +63,11 @@ internal sealed class PowerShellWorker(string command, TimeSpan requestTimeout, 
         }
     }
 
-    /// <summary>Stops the process after any in-flight request; the next request starts a fresh one.</summary>
+    /// <summary>Abandons any in-flight request and stops the process; the next request starts a fresh one.</summary>
     internal void Reset()
     {
         resetPending = true;
+        Interlocked.Exchange(ref abandon, new()).Cancel();
         _ = Task.Run(async () =>
         {
             try

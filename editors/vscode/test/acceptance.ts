@@ -11,7 +11,7 @@ import { CodeActionKind, commands, debug, DiagnosticSeverity, DocumentHighlightK
 import type { CallHierarchyIncomingCall, CallHierarchyItem, CallHierarchyOutgoingCall, CodeAction, CodeLens, CompletionList, DebugSession, DocumentHighlight, DocumentLink, DocumentSymbol, FoldingRange, InlineValue, InlayHint, QuickPickItem, SemanticTokens, SemanticTokensLegend, SignatureHelp, SymbolInformation, Terminal, TextEdit, TypeHierarchyItem } from "vscode";
 import { matchesOpenDocumentVersions } from "../src/fileRename.js";
 import { downloadedPowerShell, installPowerShellRelease, listPowerShellReleases } from "../src/powerShellReleases.js";
-import { diagnosticsWhen, serverDiagnostics, specterDiagnostics } from "./diagnostics.js";
+import { diagnosticsWhen, serverDiagnostics, specterDiagnostics, useRunspaceRules, writeGetDateRule } from "./diagnostics.js";
 import { eventually } from "./eventually.js";
 
 async function retryCanceled<T>(action: () => Thenable<T>): Promise<T> {
@@ -328,6 +328,32 @@ suite("PowerShell in VS Code", () => {
       assert.deepEqual([finding.range.start.line, finding.range.start.character, finding.range.end.character], [0, 0, 3]);
     } finally {
       await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
+  test("runs custom runspace rules from a workspace-relative path when enabled", async function () {
+    this.timeout(60_000);
+    const root = workspace.workspaceFolders?.[0]?.uri.fsPath;
+    assert.ok(root);
+    const directory = await mkdtemp(join(root, ".pow-rules-"));
+    await writeGetDateRule(directory);
+    const restore = await useRunspaceRules(true, [join(directory.slice(root.length + 1), "GetDateRule.psm1")]);
+    const document = await workspace.openTextDocument({ language: "powershell", content: "Get-Date\n" });
+    await window.showTextDocument(document);
+    try {
+      // Rule settings changes do not refresh pulled diagnostics, so edits trigger new pulls.
+      const end = performance.now() + 45_000;
+      while (!specterDiagnostics(document.uri).some(diagnostic => diagnostic.code === "NoGetDate")) {
+        assert.ok(performance.now() < end, "The custom runspace rule did not report a finding");
+        const edit = new WorkspaceEdit();
+        edit.insert(document.uri, new Position(1, 0), " ");
+        await workspace.applyEdit(edit);
+        await delay(1000);
+      }
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+      await restore();
+      await rm(directory, { recursive: true, force: true });
     }
   });
 

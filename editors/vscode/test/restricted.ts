@@ -3,7 +3,11 @@ import {
   commands, DocumentHighlightKind, extensions, Position, Range, Selection, window, workspace,
   type CompletionList, type DocumentHighlight, type Hover, type Location,
 } from "vscode";
-import { diagnosticsWhen } from "./diagnostics.js";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { diagnosticsWhen, specterDiagnostics, useRunspaceRules, writeGetDateRule } from "./diagnostics.js";
 import { eventually } from "./eventually.js";
 
 suite("PowerShell in Restricted Mode", () => {
@@ -22,6 +26,25 @@ suite("PowerShell in Restricted Mode", () => {
       /Trust this workspace before opening a PowerShell shared terminal/);
     assert.equal(window.terminals.length, 0);
     await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+  });
+
+  test("does not run custom runspace rules in Restricted Mode", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pow-rules-"));
+    const restore = await useRunspaceRules(true, [await writeGetDateRule(directory)]);
+    const document = await workspace.openTextDocument({ language: "powershell", content: "gci\nGet-Date\n" });
+    const reported = diagnosticsWhen(document.uri, count => count > 0, specterDiagnostics);
+    await window.showTextDocument(document);
+    try {
+      await reported;
+      await delay(3000);
+      const codes = specterDiagnostics(document.uri).map(diagnostic => diagnostic.code);
+      assert.ok(codes.includes("AvoidUsingCmdletAliases"));
+      assert.ok(!codes.includes("NoGetDate"));
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+      await restore();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   test("accepts a local parameter suggestion without changing its value in Restricted Mode", async () => {

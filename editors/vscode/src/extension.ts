@@ -110,6 +110,8 @@ export async function activate(context: ExtensionContext): Promise<void> {
     }
   }));
   context.subscriptions.push(workspace.onDidGrantWorkspaceTrust(updateSession));
+  // Relative custom rule paths resolve against the first workspace folder.
+  context.subscriptions.push(workspace.onDidChangeWorkspaceFolders(updateSession));
   context.subscriptions.push(workspace.onDidChangeConfiguration(event => {
     if (event.affectsConfiguration("pow.enableIsolatedCompletion") || event.affectsConfiguration("pow.analysis")) {
       updateSession();
