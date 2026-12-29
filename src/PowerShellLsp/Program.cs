@@ -54,7 +54,10 @@ static async Task<int> RunLspAsync()
         return rpc.NotifyWithParameterObjectAsync("textDocument/publishDiagnostics", parameters, null);
     }, (token, value) => rpc.NotifyWithParameterObjectAsync("$/progress",
         new Dictionary<string, object?> { ["token"] = token, ["value"] = value }, null),
-        (uri, selection, external, token) => ShowDocumentAsync(uri, selection, external, token), terminalEditor);
+        (uri, selection, external, token) => ShowDocumentAsync(uri, selection, external, token), terminalEditor,
+        new SharedTerminalCompletion((method, parameters, expectsReply) => expectsReply
+            ? rpc.InvokeWithParameterObjectAsync(method, parameters, null, CancellationToken.None)
+            : rpc.NotifyWithParameterObjectAsync(method, parameters, null)));
     rpc.AddLocalRpcTarget(RpcTargetMetadata.FromShape<LanguageServer>(), server, null);
     rpc.StartListening();
     var completed = await Task.WhenAny(server.Exited, rpc.Completion);

@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { CodeActionKind, commands, debug, DiagnosticSeverity, DocumentHighlightKind, extensions, FoldingRangeKind, FunctionBreakpoint, Location, Position, Range, Selection, SourceBreakpoint, SymbolKind, Uri, window, workspace, WorkspaceEdit } from "vscode";
-import type { CallHierarchyIncomingCall, CallHierarchyItem, CallHierarchyOutgoingCall, CodeAction, CodeLens, CompletionList, DebugSession, DocumentHighlight, DocumentLink, DocumentSymbol, FoldingRange, InlineValue, InlayHint, QuickPickItem, SemanticTokens, SemanticTokensLegend, SignatureHelp, SymbolInformation, Terminal, TextEdit, TypeHierarchyItem } from "vscode";
+import { CodeActionKind, commands, debug, DiagnosticSeverity, DocumentHighlightKind, extensions, FoldingRangeKind, FunctionBreakpoint, Location, Position, ProgressLocation, Range, Selection, SourceBreakpoint, SymbolKind, Uri, window, workspace, WorkspaceEdit } from "vscode";
+import type { CallHierarchyIncomingCall, CallHierarchyItem, CallHierarchyOutgoingCall, CancellationToken, CodeAction, CodeLens, CompletionList, DebugSession, DocumentHighlight, DocumentLink, DocumentSymbol, FoldingRange, InlineValue, InlayHint, Progress, ProgressOptions, QuickPickItem, SemanticTokens, SemanticTokensLegend, SignatureHelp, SymbolInformation, Terminal, TextEdit, TypeHierarchyItem } from "vscode";
 import { matchesOpenDocumentVersions } from "../src/fileRename.js";
 import { downloadedPowerShell, installPowerShellRelease, listPowerShellReleases } from "../src/powerShellReleases.js";
 import { diagnosticsWhen, serverDiagnostics, specterDiagnostics, useRunspaceRules, writeGetDateRule } from "./diagnostics.js";
@@ -1249,6 +1249,11 @@ suite("PowerShell in VS Code", () => {
   test("uses isolated completion, prioritizes the shared terminal, and falls back while busy", async () => {
     const configuration = workspace.getConfiguration("pow");
     const previous = configuration.inspect<boolean>("loadTerminalProfiles")?.globalValue;
+    const previousTimeout = configuration.inspect<number>("sharedTerminal.timeout")?.globalValue;
+    const withProgress = window.withProgress;
+    const setStatusBarMessage = window.setStatusBarMessage;
+    const progressLocations: ProgressOptions["location"][] = [];
+    const timeoutMessages: string[] = [];
     await configuration.update("loadTerminalProfiles", false, true);
     const directory = await mkdtemp(join(tmpdir(), "pow-test-"));
     const document = await workspace.openTextDocument({
@@ -1308,6 +1313,25 @@ suite("PowerShell in VS Code", () => {
         (item.insertText ?? item.label) === "$LspExampleVariable"), JSON.stringify(variables));
       assert.equal(await commands.executeCommand<Terminal>("pow.openSession"), terminal);
 
+      await configuration.update("sharedTerminal.timeout", 2, true);
+      // Development extensions share the test's VS Code API object; installed extensions do not.
+      if (!process.env.POW_TEST_VSIX) {
+        Object.defineProperty(window, "withProgress", {
+          value: <T>(options: ProgressOptions,
+            task: (progress: Progress<{ message?: string; increment?: number }>, token: CancellationToken) => Thenable<T>) => {
+            if (options.title === "Waiting for PowerShell session") {
+              progressLocations.push(options.location);
+            }
+            return withProgress(options, task);
+          },
+        });
+        Object.defineProperty(window, "setStatusBarMessage", {
+          value: (message: string, timeout: number) => {
+            if (message.includes("PowerShell completion timed out")) timeoutMessages.push(message);
+            return setStatusBarMessage(message, timeout);
+          },
+        });
+      }
       const busy = join(directory, "busy");
       terminal.sendText(`[IO.File]::WriteAllText(${quote(busy)}, ''); Start-Sleep -Seconds 15`);
       await eventually(() => existsSync(busy), "The shared terminal did not start its long-running command");
@@ -1317,6 +1341,12 @@ suite("PowerShell in VS Code", () => {
       assert.deepEqual((await complete(commandPosition)).map(item => item.label), ["Get-LspExampleStatic"]);
       assert.ok(performance.now() - started < 1500, "Busy shared terminal held up completion");
       assert.deepEqual(await complete(builtinPosition), [], "A busy terminal must not fall through to the isolated session");
+      if (!process.env.POW_TEST_VSIX) {
+        await eventually(() => timeoutMessages.length > 0, "No shared-terminal timeout status message");
+        assert.deepEqual(progressLocations, [ProgressLocation.Window]);
+        assert.match(timeoutMessages[0], /Check whether your terminal is busy/);
+        assert.equal(timeoutMessages.length, 1);
+      }
 
       const closed = new Promise<void>(resolve => {
         const subscription = window.onDidCloseTerminal(closedTerminal => {
@@ -1336,6 +1366,9 @@ suite("PowerShell in VS Code", () => {
       logSharedTiming("shared-terminal-idle-completion-ms", liveCompletionMs);
     } finally {
       terminal?.dispose();
+      Object.defineProperty(window, "withProgress", { value: withProgress });
+      Object.defineProperty(window, "setStatusBarMessage", { value: setStatusBarMessage });
+      await configuration.update("sharedTerminal.timeout", previousTimeout, true);
       await configuration.update("loadTerminalProfiles", previous, true);
       await rm(directory, { recursive: true, force: true });
       await commands.executeCommand("workbench.action.closeActiveEditor");

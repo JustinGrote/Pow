@@ -113,7 +113,8 @@ export async function activate(context: ExtensionContext): Promise<void> {
   // Relative custom rule paths resolve against the first workspace folder.
   context.subscriptions.push(workspace.onDidChangeWorkspaceFolders(updateSession));
   context.subscriptions.push(workspace.onDidChangeConfiguration(event => {
-    if (event.affectsConfiguration("pow.enableIsolatedCompletion") || event.affectsConfiguration("pow.analysis")) {
+    if (event.affectsConfiguration("pow.enableIsolatedCompletion") || event.affectsConfiguration("pow.analysis") ||
+        event.affectsConfiguration("pow.sharedTerminal")) {
       updateSession();
     }
   }));
@@ -152,6 +153,7 @@ async function startLanguageClient(context: ExtensionContext, env: NodeJS.Proces
         documentSelector: [{ language: "powershell", scheme: "file" }, { language: "powershell", scheme: "untitled" }],
         initializationOptions: {
           workspaceDiagnostics: workspace.getConfiguration("pow").get("workspaceDiagnostics", true),
+          runspaceTimeoutNotification: true,
         },
         synchronize: { fileEvents: files },
         middleware: {
@@ -198,6 +200,9 @@ async function startLanguageClient(context: ExtensionContext, env: NodeJS.Proces
       },
     );
     try {
+      pending.onNotification("powershell/runspaceTimeout", ({ message }: { message: string }) => {
+        window.setStatusBarMessage(`$(warning) ${message}`, 10_000);
+      });
       await pending.start();
     } catch (error) {
       files.dispose();
@@ -235,6 +240,7 @@ async function publishSession(): Promise<void> {
       pipeName: endpoint?.pipeName,
       secret: endpoint?.secret,
       isolated: workspace.isTrusted && workspace.getConfiguration("pow").get("enableIsolatedCompletion", true),
+      timeoutSeconds: workspace.getConfiguration("pow").get("sharedTerminal.timeout", 5),
     }),
     client.sendNotification("powershell/setEditorSession", {
       pipeName: endpoint?.editorPipe,

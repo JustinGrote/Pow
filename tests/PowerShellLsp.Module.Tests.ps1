@@ -24,7 +24,7 @@ Describe 'PowerShell terminal completion session' {
         $secret = [guid]::NewGuid().ToString('N')
         $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
         foreach ($argument in '-NoProfile', '-Command',
-            'Import-Module $env:POW_TEST_MODULE; Start-TerminalSession; Start-Sleep -Seconds 4') {
+            'Import-Module $env:POW_TEST_MODULE; Start-TerminalSession; [Console]::WriteLine("ready"); Start-Sleep -Seconds 4') {
             $start.ArgumentList.Add($argument)
         }
         $start.Environment['POW_TEST_MODULE'] = Join-Path $module 'Pow.psd1'
@@ -33,25 +33,34 @@ Describe 'PowerShell terminal completion session' {
         $start.RedirectStandardError = $true
         $start.RedirectStandardOutput = $true
         $session = [Diagnostics.Process]::Start($start)
-        $request = [PowerShellLsp.Worker.CompletionRequest]::new(1, $secret, 'Get-Chi', 7, $null)
         $none = [Threading.CancellationToken]::None
+        $version = [PowerShellLsp.Worker.CompletionProtocol]::Version
+        # Longer than the session lives, so the next client is only served if this one is dropped.
+        $abandoned = [PowerShellLsp.Worker.CompletionRequest]::new($version, $secret, 'Get-Chi', 7, $null, 30000)
+        $request = [PowerShellLsp.Worker.CompletionRequest]::new($version, $secret, 'Get-Chi', 7, $null, 600)
         function Connect([int] $Timeout = 3000) {
             $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $name, 'InOut', 'Asynchronous')
             $pipe.Connect($Timeout)
             $pipe
         }
         try {
+            $session.StandardOutput.ReadLine() | Should -Be 'ready'
+            Start-Sleep -Milliseconds 100
             # The first connection also waits for pwsh to start, which can exceed 3 seconds on busy Windows runners.
             (Connect 20000).Dispose()
             $pipe = Connect
-            [PowerShellLsp.Worker.CompletionProtocol]::SendAsync($pipe, $request, $none).GetAwaiter().GetResult()
+            [PowerShellLsp.Worker.CompletionProtocol]::SendAsync($pipe, $abandoned, $none).GetAwaiter().GetResult()
             $pipe.Dispose()
 
             $pipe = Connect
             [PowerShellLsp.Worker.CompletionProtocol]::SendAsync($pipe, $request, $none).GetAwaiter().GetResult()
+            $elapsed = [Diagnostics.Stopwatch]::StartNew()
             $reply = [PowerShellLsp.Worker.CompletionProtocol]::ReceiveReplyAsync($pipe, $none).GetAwaiter().GetResult()
+            $elapsed.Stop()
             $pipe.Dispose()
-            $reply.Status | Should -BeIn ([PowerShellLsp.Worker.CompletionStatus[]]('Ok', 'Busy'))
+            $reply.Status | Should -Be ([PowerShellLsp.Worker.CompletionStatus]::Busy)
+            $elapsed.ElapsedMilliseconds | Should -BeGreaterOrEqual 500
+            $elapsed.ElapsedMilliseconds | Should -BeLessThan 2000
         } finally {
             $session.WaitForExit(10000) | Should -BeTrue
         }

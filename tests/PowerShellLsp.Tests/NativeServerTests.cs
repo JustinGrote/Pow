@@ -1650,6 +1650,106 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         await server.ShutdownAsync();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BusySharedTerminalShowsProgressAndReportsTheTimeout(bool progressSupported)
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync(workDoneProgress: progressSupported,
+            initializationOptions: new { runspaceTimeoutNotification = progressSupported });
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text = "Get-Ch", languageId = "powershell" } });
+
+        var pipeName = $"pow-{Guid.NewGuid():N}";
+        var secret = Guid.NewGuid().ToString("N");
+        using var pipe = FakeTerminalSession(pipeName);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await server.RequestAsync("powershell/setCompletionSession", new { pipeName, secret, timeoutSeconds = 2 });
+        await server.SendAsync("textDocument/completion", 100,
+            new { textDocument = new { uri = Uri }, position = new { line = 0, character = 6 } });
+        await pipe.WaitForConnectionAsync(deadline.Token);
+        var request = await CompletionProtocol.ReceiveRequestAsync(pipe, deadline.Token);
+        Assert.InRange(request.TimeoutMilliseconds, 1, 2000);
+
+        if (progressSupported)
+        {
+            var create = await server.ReadAsync();
+            Assert.Equal("window/workDoneProgress/create", create.GetProperty("method").GetString());
+            var token = create.GetProperty("params").GetProperty("token").GetString();
+            await server.RespondAsync(create.GetProperty("id"));
+            var begin = (await server.ReadAsync()).GetProperty("params");
+            Assert.Equal(token, begin.GetProperty("token").GetString());
+            Assert.Equal("begin", begin.GetProperty("value").GetProperty("kind").GetString());
+        }
+
+        var response = await server.ReadAsync();
+        Assert.Equal(100, response.GetProperty("id").GetInt32());
+        Assert.True(response.GetProperty("result").GetProperty("isIncomplete").GetBoolean());
+
+        await CompletionProtocol.SendAsync(pipe,
+            new CompletionReply(CompletionProtocol.Version, 0, 0, [], CompletionStatus.Busy), deadline.Token);
+        if (progressSupported)
+        {
+            var end = (await server.ReadAsync()).GetProperty("params");
+            Assert.Equal("end", end.GetProperty("value").GetProperty("kind").GetString());
+        }
+        var timedOut = await server.ReadAsync();
+        Assert.Equal(progressSupported ? "powershell/runspaceTimeout" : "window/logMessage",
+            timedOut.GetProperty("method").GetString());
+        Assert.Contains("terminal is busy", timedOut.GetProperty("params").GetProperty("message").GetString());
+        await server.ShutdownAsync();
+    }
+
+    [Theory]
+    [InlineData("Get-Liv", true)]
+    [InlineData("Get-Li", true)]
+    [InlineData("Get-Xi", false)]
+    public async Task LateSharedTerminalResultServesOnlyMatchingBuffers(string nextText, bool reuse)
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        var textDocument = new { uri = Uri };
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text = "Get-Li", languageId = "powershell" } });
+
+        var pipeName = $"pow-{Guid.NewGuid():N}";
+        var secret = Guid.NewGuid().ToString("N");
+        using var pipe = FakeTerminalSession(pipeName);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await server.RequestAsync("powershell/setCompletionSession", new { pipeName, secret });
+        var response = server.RequestAsync("textDocument/completion", new { textDocument, position = new { line = 0, character = 6 } });
+        await pipe.WaitForConnectionAsync(deadline.Token);
+        await CompletionProtocol.ReceiveRequestAsync(pipe, deadline.Token);
+        Assert.True((await response).GetProperty("isIncomplete").GetBoolean());
+
+        await CompletionProtocol.SendAsync(pipe,
+            new CompletionReply(CompletionProtocol.Version, 0, 6, [new("Get-Live", "Get-Live", 3)]), deadline.Token);
+        Assert.Equal(0, await pipe.ReadAsync(new byte[1], deadline.Token));
+        pipe.Disconnect();
+        await server.SendAsync("textDocument/didChange", null, new
+        {
+            textDocument = new { uri = Uri, version = 2 },
+            contentChanges = new[] { new { text = nextText } },
+        });
+        var next = server.RequestAsync("textDocument/completion",
+            new { textDocument, position = new { line = 0, character = nextText.Length } });
+        if (!reuse)
+        {
+            await pipe.WaitForConnectionAsync(deadline.Token);
+            Assert.Equal(nextText, (await CompletionProtocol.ReceiveRequestAsync(pipe, deadline.Token)).Text);
+            await CompletionProtocol.SendAsync(pipe,
+                new CompletionReply(CompletionProtocol.Version, 0, nextText.Length, [new("Get-Xitem", "Get-Xitem", 3)]),
+                deadline.Token);
+        }
+        var item = Assert.Single((await next).EnumerateArray());
+        Assert.Equal(reuse ? "Get-Live" : "Get-Xitem", item.GetProperty("label").GetString());
+        Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(Range(0, 0, 0, nextText.Length)),
+                item.GetProperty("textEdit").GetProperty("range")),
+            item.GetRawText());
+        await server.ShutdownAsync();
+    }
+
     // Buffered so a slow test reader cannot stall the client's request write past its completion deadline on Windows.
     private static NamedPipeServerStream FakeTerminalSession(string pipeName) =>
         new(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
@@ -1799,7 +1899,8 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         internal async Task InitializeAsync(bool pullDiagnostics = true, string? rootUri = null,
             string[]? workspaceUris = null, object? foldingRange = null, bool? lensNavigation = null, bool inlineCompletion = false,
             string[]? completionItemDefaults = null, string[]? completionResolveProperties = null,
-            bool? completionApplyKindSupport = null, bool? markupMessageSupport = null, object? signatureHelp = null)
+            bool? completionApplyKindSupport = null, bool? markupMessageSupport = null, object? signatureHelp = null,
+            bool workDoneProgress = false, object? initializationOptions = null)
         {
             object? completionList = completionApplyKindSupport is { } support
                 ? new { itemDefaults = completionItemDefaults, applyKindSupport = support }
@@ -1823,8 +1924,13 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
                 capabilities = new
                 {
                     textDocument, workspace = new { workspaceFolders = true, workspaceEdit = new { documentChanges = true } },
-                    window = lensNavigation.HasValue ? new { showDocument = new { support = lensNavigation.Value } } : null,
+                    window = lensNavigation.HasValue || workDoneProgress ? new
+                    {
+                        showDocument = lensNavigation is { } support2 ? new { support = support2 } : null,
+                        workDoneProgress,
+                    } : null,
                 },
+                initializationOptions,
                 rootUri,
                 workspaceFolders = workspaceUris?.Select(uri => new { uri, name = "test" }),
             });
@@ -1835,7 +1941,8 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             Assert.Equal(pullDiagnostics, capabilities.TryGetProperty("renameProvider", out _));
             Assert.True(capabilities.GetProperty("documentFormattingProvider").GetBoolean());
             Assert.Equal(pullDiagnostics, capabilities.GetProperty("documentRangeFormattingProvider").GetProperty("rangesSupport").GetBoolean());
-            Assert.True(capabilities.GetProperty("workspaceSymbolProvider").GetBoolean());
+            Assert.Equal(workDoneProgress ? JsonValueKind.Object : JsonValueKind.True,
+                capabilities.GetProperty("workspaceSymbolProvider").ValueKind);
             Assert.True(capabilities.GetProperty("workspace").GetProperty("workspaceFolders").GetProperty("changeNotifications").GetBoolean());
             Assert.Equal(lensNavigation == true, capabilities.TryGetProperty("codeLensProvider", out _));
             Assert.Equal(lensNavigation == true, capabilities.TryGetProperty("executeCommandProvider", out _));
@@ -1886,6 +1993,9 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             Assert.Equal(id, response.GetProperty("id").GetInt32());
             return response;
         }
+
+        internal Task RespondAsync(JsonElement id) =>
+            SendFrameAsync(new { jsonrpc = "2.0", id, result = (object?)null });
 
         internal Task SendAsync(string method, int? id, object? parameters)
         {

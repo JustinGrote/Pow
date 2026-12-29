@@ -11,6 +11,7 @@ public sealed class TerminalCompletionSession : IDisposable
     private readonly Task listener;
     private readonly Action requestReady;
     private PendingCompletion? pending;
+    private bool completing;
 
     private TerminalCompletionSession(string pipeName, string secret, Action requestReady)
     {
@@ -37,9 +38,22 @@ public sealed class TerminalCompletionSession : IDisposable
 
     private void CompletePending()
     {
-        if (Interlocked.Exchange(ref pending, null) is not { } work || work.Reply.Task.IsCompleted)
+        // Engine events can also fire inside a running completer; don't nest completions.
+        if (completing)
             return;
-        work.Reply.TrySetResult(PowerShellCompletion.Complete(work.Request, isolated: false));
+        completing = true;
+        try
+        {
+            while (Interlocked.Exchange(ref pending, null) is { } work)
+            {
+                if (!work.Reply.Task.IsCompleted)
+                    work.Reply.TrySetResult(PowerShellCompletion.Complete(work.Request, isolated: false));
+            }
+        }
+        finally
+        {
+            completing = false;
+        }
     }
 
     private async Task ListenAsync(NamedPipeServerStream pipe, string secret, CancellationToken token)
@@ -63,17 +77,24 @@ public sealed class TerminalCompletionSession : IDisposable
                             continue;
                         }
 
+                        var wait = TimeSpan.FromMilliseconds(request.TimeoutMilliseconds);
+                        timeout.CancelAfter(wait + TimeSpan.FromSeconds(2));
                         var work = new PendingCompletion(request, new(TaskCreationOptions.RunContinuationsAsynchronously));
                         Interlocked.Exchange(ref pending, work);
                         requestReady();
+                        // Nothing else is sent, so this read ends only when the client closes its end.
+                        var closed = pipe.ReadAsync(new byte[1], timeout.Token).AsTask();
                         CompletionReply reply;
                         try
                         {
-                            reply = await work.Reply.Task.WaitAsync(TimeSpan.FromMilliseconds(600), timeout.Token);
-                        }
-                        catch (TimeoutException)
-                        {
-                            reply = new(CompletionProtocol.Version, 0, 0, [], CompletionStatus.Busy);
+                            var completed = await Task.WhenAny(work.Reply.Task, closed, Task.Delay(wait, timeout.Token));
+                            if (completed == closed)
+                            {
+                                await closed;
+                                continue;
+                            }
+                            reply = work.Reply.Task.IsCompletedSuccessfully ? work.Reply.Task.Result :
+                                new(CompletionProtocol.Version, 0, 0, [], CompletionStatus.Busy);
                         }
                         finally
                         {
@@ -81,9 +102,8 @@ public sealed class TerminalCompletionSession : IDisposable
                             Interlocked.CompareExchange(ref pending, null, work);
                         }
                         await CompletionProtocol.SendAsync(pipe, reply, timeout.Token);
-                        // Windows discards unread pipe data on disconnect.
-                        if (OperatingSystem.IsWindows())
-                            pipe.WaitForPipeDrain();
+                        // Disconnecting first can discard the unread reply.
+                        await closed;
                     }
                     catch (OperationCanceledException) when (!token.IsCancellationRequested)
                     {

@@ -7,8 +7,10 @@ using StreamJsonRpc;
 [GenerateShape(IncludeMethods = MethodShapeFlags.PublicInstance)]
 internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCompletionClient isolatedCompletion, PowerShellWorker ruleWorker,
     Func<PublishDiagnosticsParams, Task> publishDiagnostics, Func<JsonElement, WorkDoneProgressValue, Task> sendProgress,
-    Func<string, LspRange?, bool, CancellationToken, Task<ShowDocumentResult>> showDocument, TerminalEditorServer terminalEditor)
+    Func<string, LspRange?, bool, CancellationToken, Task<ShowDocumentResult>> showDocument, TerminalEditorServer terminalEditor,
+    SharedTerminalCompletion sharedTerminal)
 {
+    private const int DefaultTerminalTimeoutSeconds = 5;
     private const int MaxOpenDocuments = 128;
     private const int MaxWorkspaceFolders = 16;
     private static readonly DiagnosticMessage.Markup StaticParseDeferredMarkup = new(new("markdown",
@@ -95,6 +97,10 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
         fileRename = versionedEdits && value.Capabilities.Workspace?.FileOperations?.WillRename == true;
         // Keep the legacy advertisement shape; a supplied token doesn't require the window capability.
         bool advertiseProgress = value.Capabilities.Window?.WorkDoneProgress == true;
+        sharedTerminal.ProgressSupported = advertiseProgress;
+        sharedTerminal.TimeoutNotificationSupported = value.InitializationOptions.ValueKind == JsonValueKind.Object &&
+            value.InitializationOptions.TryGetProperty("runspaceTimeoutNotification", out var notifies) &&
+            notifies.ValueKind == JsonValueKind.True;
         lock (documents)
         {
             foreach (var folder in value.WorkspaceFolders ?? (value.RootUri is { } root ? [new(root)] : []))
@@ -133,6 +139,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
             throw new LocalRpcException("Server is not running.") { ErrorCode = -32600 };
 
         terminalEditor.Dispose();
+        sharedTerminal.Reset();
         lock (documents)
         {
             foreach (var document in documents.Values)
@@ -208,6 +215,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
     public void DidClose(DidCloseParams value)
     {
         EnsureRunning();
+        sharedTerminal.Reset(value.TextDocument.Uri);
         lock (documents)
         {
             if (documents.Remove(value.TextDocument.Uri, out var document))
@@ -702,11 +710,14 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
 
         using var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, obsolete);
         CompletionReply? reply;
+        bool pending = false;
         try
         {
-            reply = mode.Endpoint is { } endpoint
-                ? await TerminalCompletionClient.TryCompleteAsync(endpoint, document.Text, offset, waiting.Token)
-                : await isolatedCompletion.TryCompleteAsync(value.TextDocument.Uri, document.Text, offset, waiting.Token);
+            if (mode.Endpoint is { } endpoint)
+                (reply, pending) = await sharedTerminal.CompleteAsync(endpoint, value.TextDocument.Uri, document.Text, offset,
+                    mode.Timeout, waiting.Token);
+            else
+                reply = await isolatedCompletion.TryCompleteAsync(value.TextDocument.Uri, document.Text, offset, waiting.Token);
         }
         catch (OperationCanceledException) when (obsolete.IsCancellationRequested)
         {
@@ -717,7 +728,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
         cancellationToken.ThrowIfCancellationRequested();
         if (reply is not { Status: CompletionStatus.Ok, Choices.Length: > 0 } ||
             !ReferenceEquals(mode, Volatile.Read(ref completionMode)))
-            return CompletionResult(local);
+            return CompletionResult(local, pending);
 
         if (reply.Start < 0 || reply.Start > offset || reply.Length < offset - reply.Start ||
             reply.Length > document.Text.Length - reply.Start)
@@ -847,17 +858,26 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
     public void SetCompletionSession(CompletionSessionParams value)
     {
         EnsureRunning();
+        double seconds = value.TimeoutSeconds ?? DefaultTerminalTimeoutSeconds;
+        if (!double.IsFinite(seconds) || seconds is < 1 or > 60)
+            throw new LocalRpcException("The PowerShell session timeout must be from 1 to 60 seconds.") { ErrorCode = -32602 };
+        var timeout = TimeSpan.FromSeconds(seconds);
         var mode = value switch
         {
-            { PipeName: null, Secret: null, Isolated: true } => new CompletionMode(null),
+            { PipeName: null, Secret: null, Isolated: true } => new CompletionMode(null, timeout),
             { PipeName: null, Secret: null } => null,
-            { PipeName: { } name, Secret: { } secret } when CompletionEndpoint.IsValid(name, secret) => new(new(name, secret)),
+            { PipeName: { } name, Secret: { } secret } when CompletionEndpoint.IsValid(name, secret) =>
+                new(new(name, secret), timeout),
             _ => throw new LocalRpcException("Invalid PowerShell session endpoint.") { ErrorCode = -32602 },
         };
+        var previous = Volatile.Read(ref completionMode);
+        if (previous == mode)
+            return;
         Volatile.Write(ref completionMode, mode);
+        sharedTerminal.Reset();
     }
 
-    private sealed record CompletionMode(CompletionEndpoint? Endpoint);
+    private sealed record CompletionMode(CompletionEndpoint? Endpoint, TimeSpan Timeout);
 
     private CompletionItem[] LocalCompletions(TextSnapshot document, AnalysisResponse result, int offset)
     {

@@ -71,4 +71,15 @@ describe('PowerShell shared terminal opt-in', function()
     assert.has_error(terminal.open, 'Trust this PowerShell LSP workspace before opening a shared terminal')
     assert.equals(root, prompted)
   end)
+
+  it('opts into timeout notifications and shows the warning', function()
+    local message, level
+    vim.log = { levels = { WARN = 2 } }
+    vim.notify = function(text, severity) message, level = text, severity end
+    local config = dofile('editors/neovim/lsp/powershell_lsp.lua')
+    assert.is_true(config.init_options.runspaceTimeoutNotification)
+    config.handlers['powershell/runspaceTimeout'](nil, { message = 'Check whether your terminal is busy.' })
+    assert.equals('Check whether your terminal is busy.', message)
+    assert.equals(vim.log.levels.WARN, level)
+  end)
 end)

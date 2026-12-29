@@ -5,17 +5,20 @@ using PowerShellLsp.Worker;
 internal static class TerminalCompletionClient
 {
     internal static async Task<CompletionReply?> TryCompleteAsync(
-        CompletionEndpoint endpoint, string text, int offset, CancellationToken cancellationToken)
+        CompletionEndpoint endpoint, string text, int offset, TimeSpan sessionTimeout, CancellationToken cancellationToken)
     {
         using var pipe = new NamedPipeClientStream(".", endpoint.Name, PipeDirection.InOut,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromMilliseconds(850));
+        // The session reports Busy itself; the margin only covers a listener that stops responding.
+        timeout.CancelAfter(sessionTimeout + TimeSpan.FromSeconds(1));
+        bool connected = false;
         try
         {
-            await pipe.ConnectAsync(100, timeout.Token);
-            await CompletionProtocol.SendAsync(pipe,
-                new CompletionRequest(CompletionProtocol.Version, endpoint.Secret, text, offset), timeout.Token);
+            await pipe.ConnectAsync(400, timeout.Token);
+            connected = true;
+            await CompletionProtocol.SendAsync(pipe, new CompletionRequest(CompletionProtocol.Version, endpoint.Secret, text,
+                offset, TimeoutMilliseconds: (int)Math.Ceiling(sessionTimeout.TotalMilliseconds)), timeout.Token);
             var reply = await CompletionProtocol.ReceiveReplyAsync(pipe, timeout.Token);
             if (reply.Status == CompletionStatus.Failed)
                 Console.Error.WriteLine("PowerShell session completion failed.");
@@ -27,7 +30,7 @@ internal static class TerminalCompletionClient
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return null;
+            return connected ? new(CompletionProtocol.Version, 0, 0, [], CompletionStatus.Busy) : null;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or MessagePackSerializationException)
         {

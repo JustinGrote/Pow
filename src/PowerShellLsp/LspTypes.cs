@@ -225,7 +225,7 @@ internal sealed record InlineCompletionParams(TextDocumentIdentifier TextDocumen
 internal sealed record InlineCompletionContext(JsonElement? SelectedCompletionInfo);
 internal sealed record InlineCompletionItem(string InsertText, LspRange Range);
 internal sealed record TextEdit(LspRange Range, string NewText) : DocumentEdit(Range);
-internal sealed record CompletionSessionParams(string? PipeName, string? Secret, bool Isolated);
+internal sealed record CompletionSessionParams(string? PipeName, string? Secret, bool Isolated, double? TimeoutSeconds = null);
 internal sealed record RunspaceRulesParams(bool Enabled, string[]? RulePaths);
 internal sealed record EditorSessionParams(string? PipeName, string? TokenHash);
 internal sealed record CodeActionOptions(string[] CodeActionKinds,
