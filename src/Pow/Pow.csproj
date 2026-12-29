@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../DebugWorker/DebugWorker.csproj" />
+    <ProjectReference Include="../Specter/Specter/Specter.csproj" />
     <PackageReference Include="System.Management.Automation" Version="7.4.22" PrivateAssets="all" ExcludeAssets="runtime" />
   </ItemGroup>
 </Project>

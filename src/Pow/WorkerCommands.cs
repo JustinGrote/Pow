@@ -48,6 +48,39 @@ public sealed class StartCompletionWorkerCommand : PSCmdlet
     }
 }
 
+[Cmdlet(VerbsLifecycle.Start, "RuleWorker")]
+public sealed class StartRuleWorkerCommand : PSCmdlet
+{
+    protected override void ProcessRecord()
+    {
+        Console.SetOut(Console.Error);
+        var input = Console.OpenStandardInput();
+        var output = Console.OpenStandardOutput();
+        string[]? loadedPaths = null;
+        Specter.ScriptAnalyzer? analyzer = null;
+        while (RuleProtocol.ReadRequest(input) is { } request)
+        {
+            RuleFinding[] findings;
+            try
+            {
+                if (analyzer is null || !loadedPaths!.SequenceEqual(request.RulePaths, StringComparer.Ordinal))
+                {
+                    loadedPaths = request.RulePaths;
+                    analyzer = null;
+                    analyzer = RuleAnalysis.CreateAnalyzer(Specter.RunspaceRuleSelection.RunspaceRequired, request.RulePaths);
+                }
+                findings = RuleAnalysis.Analyze(analyzer, request.Text, request.Path);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"PowerShell rule analysis failed ({ex.GetType().Name}: {ex.Message}).");
+                findings = [];
+            }
+            RuleProtocol.SendAsync(output, new RuleReply(RuleProtocol.Version, findings), default).GetAwaiter().GetResult();
+        }
+    }
+}
+
 [Cmdlet(VerbsLifecycle.Start, "TerminalSession")]
 public sealed class StartTerminalSessionCommand : PSCmdlet
 {

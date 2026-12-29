@@ -887,8 +887,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         var textDocument = new { uri = Uri };
         await server.SendAsync("textDocument/didOpen", null,
             new { textDocument = new { uri = Uri, version = 1, text } });
-        var diagnostic = Assert.Single((await server.RequestAsync("textDocument/diagnostic", new { textDocument }))
-            .GetProperty("items").EnumerateArray());
+        var diagnostic = Assert.Single(ParserDiagnostics(await server.RequestAsync("textDocument/diagnostic", new { textDocument })));
         var actions = await server.RequestAsync("textDocument/codeAction",
             new { textDocument, range = diagnostic.GetProperty("range"), context = new { only = new[] { "quickfix" } } });
         var action = Assert.Single(actions.EnumerateArray());
@@ -900,10 +899,12 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             textDocument = new { uri = Uri, version = 2 },
             contentChanges = new[] { new { range = edit.GetProperty("range"), text = expected } },
         });
-        Assert.Empty((await server.RequestAsync("textDocument/diagnostic", new { textDocument }))
-            .GetProperty("items").EnumerateArray());
+        Assert.Empty(ParserDiagnostics(await server.RequestAsync("textDocument/diagnostic", new { textDocument })));
         await server.ShutdownAsync();
     }
+
+    private static IEnumerable<JsonElement> ParserDiagnostics(JsonElement report) =>
+        report.GetProperty("items").EnumerateArray().Where(static item => item.GetProperty("source").GetString() != "Specter");
 
     [Fact]
     public async Task ClosingBracketQuickFixIsVersionedAndRequiresSuccessfulReparse()
@@ -913,15 +914,15 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         var textDocument = new { uri = Uri };
         const string text = "$items[0";
 
-        async Task<JsonElement> DiagnosticsAsync() =>
-            (await server.RequestAsync("textDocument/diagnostic", new { textDocument })).GetProperty("items");
+        async Task<JsonElement[]> DiagnosticsAsync() =>
+            [.. ParserDiagnostics(await server.RequestAsync("textDocument/diagnostic", new { textDocument }))];
         Task<JsonElement> QuickFixesAsync(JsonElement diagnostic) =>
             server.RequestAsync("textDocument/codeAction",
                 new { textDocument, range = diagnostic.GetProperty("range"), context = new { only = new[] { "quickfix" } } });
 
         await server.SendAsync("textDocument/didOpen", null,
             new { textDocument = new { uri = Uri, version = 7, text, languageId = "powershell" } });
-        var diagnostic = Assert.Single((await DiagnosticsAsync()).EnumerateArray());
+        var diagnostic = Assert.Single(await DiagnosticsAsync());
         Assert.Equal("MissingEndSquareBracket", diagnostic.GetProperty("code").GetString());
         Assert.Equal(JsonValueKind.String, diagnostic.GetProperty("message").ValueKind);
         var action = Assert.Single((await QuickFixesAsync(diagnostic)).EnumerateArray());
@@ -943,14 +944,14 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             textDocument = new { uri = Uri, version = 8 },
             contentChanges = new[] { new { range, text = newText } },
         });
-        Assert.Empty((await DiagnosticsAsync()).EnumerateArray());
+        Assert.Empty(await DiagnosticsAsync());
 
         await server.SendAsync("textDocument/didChange", null, new
         {
             textDocument = new { uri = Uri, version = 9 },
             contentChanges = new[] { new { text = "$items[0; Write-Output 1" } },
         });
-        var notAtEof = Assert.Single((await DiagnosticsAsync()).EnumerateArray());
+        var notAtEof = Assert.Single(await DiagnosticsAsync());
         Assert.Equal("MissingEndSquareBracket", notAtEof.GetProperty("code").GetString());
         Assert.Empty((await QuickFixesAsync(notAtEof)).EnumerateArray());
         await server.ShutdownAsync();

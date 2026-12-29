@@ -10,7 +10,9 @@ The extension provides syntax diagnostics, function outlines, folding, expand se
 
 Use the folding controls to collapse a multiline `<# ... #>` comment, including comment-based help. The opening and closing lines must not contain code next to the comment.
 
-To see syntax diagnostics for unopened workspace files in the Problems view, enable `"pow.workspaceDiagnostics": true` and run **Developer: Reload Window**. This startup setting is off by default. After you open a PowerShell buffer, VS Code can request a bounded scan of `.ps1`, `.psm1`, and `.psd1` workspace files. Unsaved buffers take precedence over disk; the scan does not run scripts, import referenced modules, or run analyzer rules.
+The Problems view shows syntax errors and [Specter](https://github.com/rjmholt/Specter) lint findings for open buffers and, by default, for unopened `.ps1`, `.psm1`, and `.psd1` workspace files. After you open a PowerShell buffer, VS Code requests a bounded workspace scan and refreshes results as files change. Unsaved buffers take precedence over disk. To analyze only open files, set `"pow.workspaceDiagnostics": false` and run **Developer: Reload Window**. The scan does not run scripts or import referenced modules.
+
+Specter rules that need no PowerShell runspace run inside the language server. To also run rules that need a runspace, including PowerShell custom rule modules, enable `"pow.analysis.enableRunspaceRules": true` in a trusted workspace and list module or assembly paths in `"pow.analysis.customRulePaths"`. Relative paths resolve against the first workspace folder. These rules run in a separate PowerShell worker with restricted commands. Compiled rule assemblies run there only if their rule classes carry `[RequiresRunspace]`.
 
 Use Ctrl+click (Cmd+click on macOS) to open a linked dependency from a saved script. Links cover `. "$PSScriptRoot/file.ps1"` and `& "$PSScriptRoot/file.ps1"`. The server does not load the target or evaluate computed paths.
 

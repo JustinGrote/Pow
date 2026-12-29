@@ -36,9 +36,22 @@
       "properties": {
         "pow.workspaceDiagnostics": {
           "type": "boolean",
-          "default": false,
+          "default": true,
           "scope": "window",
-          "description": "Show static PowerShell diagnostics for eligible workspace files, including closed files. Reload the window after changing this setting."
+          "description": "Analyze every eligible PowerShell file in the workspace, including closed files, and refresh results as files change. Disable this to analyze only open files. Reload the window after changing this setting."
+        },
+        "pow.analysis.enableRunspaceRules": {
+          "type": "boolean",
+          "default": false,
+          "description": "In trusted workspaces, also run Specter rules that need a PowerShell runspace, including PowerShell custom rule modules. Rules that need no runspace always run in the language server."
+        },
+        "pow.analysis.customRulePaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Specter custom rule module (.psm1/.psd1) or assembly paths to load when pow.analysis.enableRunspaceRules is on. Relative paths resolve against the first workspace folder."
         },
         "pow.enableIsolatedCompletion": {
           "type": "boolean",

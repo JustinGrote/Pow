@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { commands, debug, DebugAdapterExecutable, extensions, Uri, window, workspace, type ExtensionContext, type Terminal } from "vscode";
 import type { LanguageClient } from "vscode-languageclient/node";
 import { matchesOpenDocumentVersions } from "./fileRename.js";
@@ -111,7 +111,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
   }));
   context.subscriptions.push(workspace.onDidGrantWorkspaceTrust(updateSession));
   context.subscriptions.push(workspace.onDidChangeConfiguration(event => {
-    if (event.affectsConfiguration("pow.enableIsolatedCompletion")) {
+    if (event.affectsConfiguration("pow.enableIsolatedCompletion") || event.affectsConfiguration("pow.analysis")) {
       updateSession();
     }
   }));
@@ -149,7 +149,7 @@ async function startLanguageClient(context: ExtensionContext, env: NodeJS.Proces
       {
         documentSelector: [{ language: "powershell", scheme: "file" }, { language: "powershell", scheme: "untitled" }],
         initializationOptions: {
-          workspaceDiagnostics: workspace.getConfiguration("pow").get("workspaceDiagnostics", false),
+          workspaceDiagnostics: workspace.getConfiguration("pow").get("workspaceDiagnostics", true),
         },
         synchronize: { fileEvents: files },
         middleware: {
@@ -238,7 +238,21 @@ async function publishSession(): Promise<void> {
       pipeName: endpoint?.editorPipe,
       tokenHash: endpoint?.editorTokenHash,
     }),
+    client.sendNotification("powershell/setRunspaceRules", runspaceRules()),
   ]);
+}
+
+function runspaceRules(): { enabled: boolean; rulePaths: string[] } {
+  const settings = workspace.getConfiguration("pow.analysis");
+  if (!workspace.isTrusted || !settings.get("enableRunspaceRules", false)) {
+    return { enabled: false, rulePaths: [] };
+  }
+  const root = workspace.workspaceFolders?.[0]?.uri.fsPath;
+  const rulePaths = settings.get<string[]>("customRulePaths", [])
+    .filter(path => typeof path === "string" && path.length > 0)
+    .map(path => isAbsolute(path) || !root ? path : resolve(root, path))
+    .filter(path => isAbsolute(path));
+  return { enabled: true, rulePaths };
 }
 
 function updateSession(): void {

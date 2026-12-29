@@ -27,6 +27,7 @@ static async Task<int> RunLspAsync()
     };
     await using var worker = new PowerShellWorker("Start-StaticWorker", TimeSpan.FromSeconds(15));
     await using var isolatedCompletion = new IsolatedCompletionClient();
+    await using var ruleWorker = new PowerShellWorker("Start-RuleWorker", TimeSpan.FromSeconds(15), coldRequestTimeout: TimeSpan.FromSeconds(30));
     using var rpc = new JsonRpc(new HeaderDelimitedMessageHandler(
         Console.OpenStandardOutput(), Console.OpenStandardInput(), formatter));
     Task<ShowDocumentResult> ShowDocumentAsync(
@@ -41,7 +42,7 @@ static async Task<int> RunLspAsync()
     }
 
     using var terminalEditor = new TerminalEditorServer((uri, session, token) => ShowDocumentAsync(uri, null, false, token, session));
-    var server = new LanguageServer(worker, isolatedCompletion, diagnostics =>
+    var server = new LanguageServer(worker, isolatedCompletion, ruleWorker, diagnostics =>
     {
         var parameters = new Dictionary<string, object?>
         {

@@ -52,9 +52,11 @@ internal sealed partial class LanguageServer
         string[] roots;
         KeyValuePair<string, TextSnapshot>[] open;
         Dictionary<string, DiskDiagnostic> cached;
+        string[]? rulePaths;
         lock (documents)
         {
             token.ThrowIfCancellationRequested();
+            rulePaths = runspaceRulePaths;
             roots = [.. workspaceFolders];
             open = [.. documents];
             cached = new(diagnostics.Disk, WorkspaceSymbolIndex.PathComparer);
@@ -87,10 +89,17 @@ internal sealed partial class LanguageServer
                 analysis = Analyze(snapshot, snapshot.Obsolete.Token);
             }
             var result = await analysis.WaitAsync(token);
+            Task<RuleFinding[]> rules;
             lock (documents)
             {
                 token.ThrowIfCancellationRequested();
-                AddReport(path, uri, snapshot.Version, GetDocumentDiagnosticReport(snapshot, result));
+                rules = AnalyzeRules(snapshot, path, snapshot.Obsolete.Token);
+            }
+            var findings = await rules.WaitAsync(token);
+            lock (documents)
+            {
+                token.ThrowIfCancellationRequested();
+                AddReport(path, uri, snapshot.Version, GetDocumentDiagnosticReport(snapshot, result, findings));
             }
         }
 
@@ -115,8 +124,9 @@ internal sealed partial class LanguageServer
                 var result = await worker.ExchangeAsync(
                     (stream, cancellation) => AnalysisProtocol.SendRequestAsync(stream, text, cancellation),
                     AnalysisProtocol.ReceiveResponseAsync, token);
+                var findings = await AnalyzeRulesAsync(text, path, rulePaths, token);
                 var snapshot = new TextSnapshot(0, text, positionEncoding);
-                entry = new(fingerprint, GetDocumentDiagnosticReport(snapshot, result));
+                entry = new(fingerprint, GetDocumentDiagnosticReport(snapshot, result, findings));
             }
             disk.Add(path, entry);
             paths.Add(path);
