@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>Specter.Api</AssemblyName>
+    <RootNamespace>Specter</RootNamespace>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <DefineConstants>$(DefineConstants);CORECLR</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Specter" />
+    <PackageReference Include="System.Management.Automation" Version="7.4.22" PrivateAssets="all" ExcludeAssets="runtime" />
+  </ItemGroup>
+</Project>

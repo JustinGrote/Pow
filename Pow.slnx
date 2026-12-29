@@ -5,4 +5,9 @@
     <Project Path="src/Pow/Pow.csproj" />
     <Project Path="src/WorkerProtocol/WorkerProtocol.csproj" />
   </Folder>
+  <Folder Name="/src/Specter/">
+    <Project Path="src/Specter/Specter.Api/Specter.Api.csproj" />
+    <Project Path="src/Specter/Specter.Rules.Builtin/Specter.Rules.Builtin.csproj" />
+    <Project Path="src/Specter/Specter/Specter.csproj" />
+  </Folder>
 </Solution>
