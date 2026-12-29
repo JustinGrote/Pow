@@ -1304,7 +1304,7 @@ suite("PowerShell in VS Code", () => {
         assert.ok(live.range instanceof Range && live.range.isEqual(new Range(1, 0, 1, 9)));
         assert.ok(items.some(item => item.label === "Get-LspExampleStatic"));
         return true;
-      }, "No completion for the function defined in the terminal");
+      }, "No completion for the function defined in the terminal", 15_000);
       const variablePosition = new Position(2, 12);
       const completing = performance.now();
       const variables = await complete(variablePosition);

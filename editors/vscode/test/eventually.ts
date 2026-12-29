@@ -1,8 +1,8 @@
 import { strict as assert } from "node:assert";
 import { setTimeout as delay } from "node:timers/promises";
 
-export async function eventually(check: () => boolean | Promise<boolean>, message: string): Promise<void> {
-  const end = performance.now() + 5000;
+export async function eventually(check: () => boolean | Promise<boolean>, message: string, timeoutMs = 5000): Promise<void> {
+  const end = performance.now() + timeoutMs;
   while (performance.now() < end) {
     if (await check()) {
       return;

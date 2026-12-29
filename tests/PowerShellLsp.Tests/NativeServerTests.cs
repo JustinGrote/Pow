@@ -1617,10 +1617,11 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(4, true, true)]
-    [InlineData(1, true, false)]
-    [InlineData(100, false, false)]
-    public async Task CompletionUsesLiveItemsOnlyForAValidReplacementRange(int replacementLength, bool useLive, bool sharedRange)
+    [InlineData(4, true, true, false)]
+    [InlineData(1, true, false, false)]
+    [InlineData(100, false, false, false)]
+    [InlineData(1, true, false, true)]
+    public async Task CompletionUsesLiveItemsOnlyForAValidReplacementRange(int replacementLength, bool useLive, bool sharedRange, bool delayed)
     {
         await using var server = new NativeServer();
         await server.InitializeAsync(completionItemDefaults: ["editRange"], completionResolveProperties: ["documentation"]);
@@ -1635,17 +1636,25 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         using var pipe = FakeTerminalSession(pipeName);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await server.RequestAsync("powershell/setCompletionSession", new { pipeName, secret });
-        var response = server.RequestAsync("textDocument/completion", new { textDocument, position = new { line = 1, character = 1 } });
+        var completion = new { textDocument, position = new { line = 1, character = 1 } };
+        var response = server.RequestAsync("textDocument/completion", completion);
         await pipe.WaitForConnectionAsync(deadline.Token);
         var request = await CompletionProtocol.ReceiveRequestAsync(pipe, deadline.Token);
         Assert.Equal(secret, request.Secret);
         Assert.Equal(text, request.Text);
         Assert.Equal(start + 1, request.Offset);
+        if (delayed)
+            Assert.True((await response).GetProperty("isIncomplete").GetBoolean());
         await CompletionProtocol.SendAsync(pipe, new CompletionReply(CompletionProtocol.Version,
             start, replacementLength, [new("Get-Live", "GET-LIVE", 3)]), deadline.Token);
 
         var localRange = Range(1, 0, 1, 4);
         var result = await response;
+        if (result.ValueKind == JsonValueKind.Object && result.GetProperty("isIncomplete").GetBoolean())
+        {
+            Assert.Equal(0, await pipe.ReadAsync(new byte[1], deadline.Token));
+            result = await server.RequestAsync("textDocument/completion", completion);
+        }
         if (sharedRange)
         {
             var expected = JsonSerializer.SerializeToElement(new
