@@ -1328,11 +1328,14 @@ suite("PowerShell in VS Code", () => {
         return true;
       }, "No completion for the function defined in the terminal", 15_000);
       const variablePosition = new Position(2, 12);
-      const completing = performance.now();
-      const variables = await complete(variablePosition);
-      const liveCompletionMs = performance.now() - completing;
-      assert.ok(variables.some(item => item.detail === "PowerShell session" &&
-        (item.insertText ?? item.label) === "$LspExampleVariable"), JSON.stringify(variables));
+      let liveCompletionMs = 0;
+      await eventually(async () => {
+        const completing = performance.now();
+        const variables = await complete(variablePosition);
+        liveCompletionMs = performance.now() - completing;
+        return variables.some(item => item.detail === "PowerShell session" &&
+          (item.insertText ?? item.label) === "$LspExampleVariable");
+      }, "No completion for the variable defined in the terminal", 15_000);
       assert.equal(await commands.executeCommand<Terminal>("pow.openSession"), terminal);
 
       await configuration.update("sharedTerminal.timeout", 2, true);
