@@ -1791,8 +1791,10 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         new(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, 64 * 1024, 64 * 1024);
 
-    [Fact]
-    public async Task EditingTheDocumentCancelsPendingLiveCompletion()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EditingTheDocumentCancelsPendingLiveCompletion(bool waitForIncomplete)
     {
         await using var server = new NativeServer();
         await server.InitializeAsync();
@@ -1808,12 +1810,35 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         var response = server.ExchangeAsync("textDocument/completion", new { textDocument, position = new { line = 0, character = 6 } });
         await pipe.WaitForConnectionAsync(deadline.Token);
         await CompletionProtocol.ReceiveRequestAsync(pipe, deadline.Token);
+        if (waitForIncomplete)
+            Assert.True((await response).GetProperty("result").GetProperty("isIncomplete").GetBoolean());
         await server.SendAsync("textDocument/didChange", null, new
         {
             textDocument = new { uri = Uri, version = 2 },
-            contentChanges = new[] { new { text = "Get-ChildItem" } },
+            contentChanges = new[] { new { text = "Set-Location" } },
         });
-        Assert.Equal(-32801, (await response).GetProperty("error").GetProperty("code").GetInt32());
+        var first = await response;
+        // The response may already have timed out before the edit was processed.
+        if (first.TryGetProperty("error", out var error))
+            Assert.Equal(-32801, error.GetProperty("code").GetInt32());
+        else
+            Assert.True(first.GetProperty("result").GetProperty("isIncomplete").GetBoolean(), first.GetRawText());
+
+        var completion = new { textDocument, position = new { line = 0, character = 12 } };
+        var next = server.RequestAsync("textDocument/completion", completion);
+        Assert.Equal(0, await pipe.ReadAsync(new byte[1], deadline.Token));
+        pipe.Disconnect();
+        await pipe.WaitForConnectionAsync(deadline.Token);
+        Assert.Equal("Set-Location", (await CompletionProtocol.ReceiveRequestAsync(pipe, deadline.Token)).Text);
+        await CompletionProtocol.SendAsync(pipe,
+            new CompletionReply(CompletionProtocol.Version, 0, 12, [new("Set-New", "Set-New", 3)]), deadline.Token);
+        var result = await next;
+        if (result.ValueKind == JsonValueKind.Object && result.GetProperty("isIncomplete").GetBoolean())
+        {
+            Assert.Equal(0, await pipe.ReadAsync(new byte[1], deadline.Token));
+            result = await server.RequestAsync("textDocument/completion", completion);
+        }
+        Assert.Equal("Set-New", Assert.Single(result.EnumerateArray()).GetProperty("label").GetString());
         await server.ShutdownAsync();
     }
 
