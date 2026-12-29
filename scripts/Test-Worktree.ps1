@@ -62,9 +62,11 @@ try {
             $testArgs = if ($Filter) { '--filter', $Filter }
             dotnet test tests/PowerShellLsp.Tests --no-restore $sarif @testArgs
             if (-not $Filter) {
-                Import-Module Pester -RequiredVersion 6.3.0
-                $result = Invoke-Pester -Configuration @{ Run = @{ Path = './tests/PowerShellLsp.Module.Tests.ps1'; PassThru = $true } }
-                if ($result.Result -ne 'Passed') { throw "Pester result: $($result.Result)." }
+                # Named pipes cache their temp directory, so start PowerShell after setting TMPDIR.
+                & (Get-Process -Id $PID).Path -NoProfile -Command {
+                    Import-Module Pester -RequiredVersion 6.3.0 -ErrorAction Stop
+                    Invoke-Pester -Configuration @{ Run = @{ Path = './tests/PowerShellLsp.Module.Tests.ps1'; Exit = $true } }
+                }
             }
         } else {
             $diagnosticsFixture = Join-Path $root 'artifacts/vscode-workspace-diagnostics-fixture'
