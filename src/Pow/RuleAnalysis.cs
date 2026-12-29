@@ -5,15 +5,27 @@ using Specter.Builder;
 using Specter.Configuration;
 using Specter.Execution;
 using Specter.Logging;
+using Specter.Rules.Builtin;
 
 namespace Pow.Module;
 
 /// <summary>Runs Specter rules over a static parse. Shared by the native host and the rule worker.</summary>
 public static class RuleAnalysis
 {
-    /// <summary>Built-in rules that need no runspace, for the native host.</summary>
+    // These rules read files from disk: the saved script instead of the open buffer, or any path a manifest names.
+    private static readonly string[] DiskReadingRules =
+        ["PS/UseBOMForUnicodeEncodedFile", "PS/UseUTF8EncodingForHelpFile", "PS/UseToExportFieldsInManifest"];
+
+    /// <summary>Built-in rules that need no runspace and read only the given text, for the native host.</summary>
     public static ScriptAnalyzer CreateStaticAnalyzer() =>
-        CreateBuilder(RunspaceRuleSelection.RunspaceFree).AddBuiltinRules().Build();
+        CreateBuilder(RunspaceRuleSelection.RunspaceFree)
+            .AddBuiltinRules(Default.RuleConfiguration.ToDictionary(
+                static rule => rule.Key,
+                static rule => DiskReadingRules.Contains(rule.Key, StringComparer.OrdinalIgnoreCase)
+                    ? new CommonConfiguration(enable: false)
+                    : rule.Value,
+                StringComparer.OrdinalIgnoreCase))
+            .Build();
 
     /// <summary>
     /// Rules loaded from paths, for the rule worker. The native host cannot load rule assemblies, so every

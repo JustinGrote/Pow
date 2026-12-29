@@ -68,6 +68,31 @@ public sealed partial class NativeServerTests
     }
 
     [Fact]
+    public async Task SpecterRulesDoNotReadFilesNamedByManifests()
+    {
+        var root = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"manifest-rules-{Guid.NewGuid():N}"));
+        try
+        {
+            string path = Path.Combine(root.FullName, "Sample.psd1");
+            string text = $"@{{ ModuleVersion = '1.0'; RootModule = '{(OperatingSystem.IsWindows() ? @"\\.\CON" : "/dev/stdin")}'; FunctionsToExport = '*' }}\n";
+            await File.WriteAllTextAsync(path, text);
+            string uri = new Uri(path).AbsoluteUri;
+            await using var server = new NativeServer();
+            await server.InitializeAsync();
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri, version = 1, text, languageId = "powershell" } });
+
+            Assert.DoesNotContain(await SpecterDiagnosticsAsync(server, uri).WaitAsync(TimeSpan.FromSeconds(30)),
+                finding => finding.GetProperty("code").GetString() == "UseToExportFieldsInManifest");
+            await server.ShutdownAsync();
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task WorkspaceDiagnosticsIncludeSpecterFindingsForClosedFilesByDefault()
     {
         var root = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"workspace-rules-{Guid.NewGuid():N}"));

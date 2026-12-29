@@ -250,7 +250,7 @@ function runspaceRules(): { enabled: boolean; rulePaths: string[] } {
   const root = workspace.workspaceFolders?.[0]?.uri.fsPath;
   const rulePaths = settings.get<string[]>("customRulePaths", [])
     .filter(path => typeof path === "string" && path.length > 0)
-    .map(path => isAbsolute(path) || !root ? path : resolve(root, path))
+    .map(path => root ? resolve(root, path) : path)
     .filter(path => isAbsolute(path));
   return { enabled: true, rulePaths };
 }
