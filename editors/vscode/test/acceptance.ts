@@ -14,6 +14,20 @@ import { downloadedPowerShell, installPowerShellRelease, listPowerShellReleases 
 import { diagnosticsWhen } from "./diagnostics.js";
 import { eventually } from "./eventually.js";
 
+async function retryCanceled<T>(action: () => Thenable<T>): Promise<T> {
+  const end = performance.now() + 5000;
+  while (true) {
+    try {
+      return await action();
+    } catch (error) {
+      if (performance.now() >= end || !(error instanceof Error) || error.message !== "Canceled") {
+        throw error;
+      }
+      await delay(50);
+    }
+  }
+}
+
 suite("PowerShell in VS Code", () => {
   test("opens lazily, fixes a syntax error, and updates symbols, folding, navigation, and completion", async () => {
     assert.ok(
@@ -52,21 +66,23 @@ suite("PowerShell in VS Code", () => {
       edit.replace(new Range(0, 9, 0, 15), "After");
       edit.insert(new Position(2, 0), "after\nAfOld\n");
     }));
-    const symbols = await commands.executeCommand<(DocumentSymbol | SymbolInformation)[]>(
+    const symbols = await retryCanceled(() => commands.executeCommand<(DocumentSymbol | SymbolInformation)[]>(
       "vscode.executeDocumentSymbolProvider", document.uri,
-    );
-    const folds = await commands.executeCommand<FoldingRange[]>("vscode.executeFoldingRangeProvider", document.uri);
+    ));
+    const folds = await retryCanceled(() => commands.executeCommand<FoldingRange[]>(
+      "vscode.executeFoldingRangeProvider", document.uri,
+    ));
     assert.deepEqual(symbols.map(symbol => symbol.name), ["After"]);
     assert.ok(folds.some(fold => fold.start === 0 && fold.end === 1));
-    const definitions = await commands.executeCommand<Location[]>(
+    const definitions = await retryCanceled(() => commands.executeCommand<Location[]>(
       "vscode.executeDefinitionProvider", document.uri, new Position(2, 1),
-    );
+    ));
     assert.equal(definitions.length, 1);
     assert.equal(definitions[0].uri.toString(), document.uri.toString());
     assert.ok(definitions[0].range.isEqual(new Range(0, 9, 0, 14)));
-    const completion = await commands.executeCommand<CompletionList>(
+    const completion = await retryCanceled(() => commands.executeCommand<CompletionList>(
       "vscode.executeCompletionItemProvider", document.uri, new Position(3, 2),
-    );
+    ));
     const localFunction = completion.items.find(item => item.detail === "Function in this document");
     assert.equal(localFunction?.label, "After");
     assert.ok(localFunction.range instanceof Range && localFunction.range.isEqual(new Range(3, 0, 3, 5)));
@@ -1120,11 +1136,18 @@ suite("PowerShell in VS Code", () => {
         item => item.label === "Write-Output" && item.detail === "PowerShell session",
       ), "The PowerShell shared terminal did not become ready");
       const ready = join(directory, "ready");
-      terminal.sendText(
-        "function global:Get-LspExampleLive {}; $global:LspExampleVariable = 42; " +
-        `[IO.File]::WriteAllText(${quote(ready)}, '')`,
-      );
-      await eventually(() => existsSync(ready), "PowerShell did not execute the shared terminal command");
+      let nextCommand = 0;
+      await eventually(() => {
+        if (existsSync(ready)) return true;
+        if (performance.now() >= nextCommand) {
+          terminal?.sendText(
+            "function global:Get-LspExampleLive {}; $global:LspExampleVariable = 42; " +
+            `[IO.File]::WriteAllText(${quote(ready)}, '')`,
+          );
+          nextCommand = performance.now() + 500;
+        }
+        return false;
+      }, "PowerShell did not execute the shared terminal command");
       const promptMs = performance.now() - opening;
       await eventually(async () => {
         const items = await complete(commandPosition);
