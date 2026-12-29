@@ -17,6 +17,47 @@ Describe 'PowerShell module' {
     }
 }
 
+Describe 'PowerShell terminal completion session' {
+    It 'quietly survives completion clients that disconnect early' {
+        Add-Type -Path (Join-Path $module 'lib/WorkerProtocol.dll')
+        $name = 'pow-' + [guid]::NewGuid().ToString('N')
+        $secret = [guid]::NewGuid().ToString('N')
+        $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+        foreach ($argument in '-NoProfile', '-Command',
+            'Import-Module $env:POW_TEST_MODULE; Start-TerminalSession; Start-Sleep -Seconds 4') {
+            $start.ArgumentList.Add($argument)
+        }
+        $start.Environment['POW_TEST_MODULE'] = Join-Path $module 'Pow.psd1'
+        $start.Environment['POW_SESSION_PIPE'] = $name
+        $start.Environment['POW_SESSION_SECRET'] = $secret
+        $start.RedirectStandardError = $true
+        $start.RedirectStandardOutput = $true
+        $session = [Diagnostics.Process]::Start($start)
+        $request = [PowerShellLsp.Worker.CompletionRequest]::new(1, $secret, 'Get-Chi', 7, $null)
+        $none = [Threading.CancellationToken]::None
+        function Connect {
+            $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $name, 'InOut', 'Asynchronous')
+            $pipe.Connect(3000)
+            $pipe
+        }
+        try {
+            (Connect).Dispose()
+            $pipe = Connect
+            [PowerShellLsp.Worker.CompletionProtocol]::SendAsync($pipe, $request, $none).GetAwaiter().GetResult()
+            $pipe.Dispose()
+
+            $pipe = Connect
+            [PowerShellLsp.Worker.CompletionProtocol]::SendAsync($pipe, $request, $none).GetAwaiter().GetResult()
+            $reply = [PowerShellLsp.Worker.CompletionProtocol]::ReceiveReplyAsync($pipe, $none).GetAwaiter().GetResult()
+            $pipe.Dispose()
+            $reply.Status | Should -Be ([PowerShellLsp.Worker.CompletionStatus]::Busy)
+        } finally {
+            $session.WaitForExit(10000) | Should -BeTrue
+        }
+        $session.StandardError.ReadToEnd() | Should -BeNullOrEmpty
+    }
+}
+
 Describe 'PowerShell AST analysis' {
     It 'reports a useful parse error for an incomplete function' {
         $result = Get-PowAnalysis -Text 'function Invoke-Test {'

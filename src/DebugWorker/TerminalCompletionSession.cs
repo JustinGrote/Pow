@@ -81,14 +81,20 @@ public sealed class TerminalCompletionSession : IDisposable
                             Interlocked.CompareExchange(ref pending, null, work);
                         }
                         await CompletionProtocol.SendAsync(pipe, reply, timeout.Token);
+                        // Windows discards unread pipe data on disconnect.
+                        if (OperatingSystem.IsWindows())
+                            pipe.WaitForPipeDrain();
                     }
                     catch (OperationCanceledException) when (!token.IsCancellationRequested)
                     {
                         Console.Error.WriteLine("PowerShell session request timed out.");
                     }
+                    // The editor routinely abandons completion requests when typing continues or its deadline passes.
+                    catch (EndOfStreamException) { }
+                    catch (IOException) when (token.IsCancellationRequested || !pipe.IsConnected) { }
                     catch (Exception ex) when (ex is IOException or InvalidDataException or MessagePackSerializationException)
                     {
-                        Console.Error.WriteLine($"PowerShell session connection ended ({ex.GetType().Name}).");
+                        Console.Error.WriteLine($"PowerShell session connection failed ({ex.GetType().Name}).");
                     }
                     finally
                     {
