@@ -11,22 +11,27 @@ interface RuntimeSelection {
   executable: string;
 }
 
-export function registerPowerShellRuntime(context: ExtensionContext): string | undefined {
-  const active = context.globalState.get<RuntimeSelection>(selectionKey);
+export function registerPowerShellRuntime(
+  context: ExtensionContext, restart: (executable: string | undefined) => Promise<void>,
+): string | undefined {
+  let active = context.globalState.get<RuntimeSelection>(selectionKey);
   const defaultExecutable = process.env.POW_PWSH;
   const storage = join(context.globalStorageUri.fsPath, "powershell");
   const status = languages.createLanguageStatusItem("pow.runtime", "powershell");
   status.name = "Pow PowerShell runtime";
-  status.text = active?.label ?? "PowerShell (Default)";
-  status.detail = active?.executable ?? defaultExecutable ?? "pwsh on PATH";
   status.command = { command: selectCommand, title: "Select or Install PowerShell" };
+  function updateStatus(): void {
+    status.text = active?.label ?? "PowerShell (Default)";
+    status.detail = active?.executable ?? defaultExecutable ?? "pwsh on PATH";
+  }
+  updateStatus();
 
-  async function switchTo(selection: RuntimeSelection | undefined, message: string): Promise<void> {
+  async function switchTo(selection: RuntimeSelection | undefined): Promise<void> {
     if (selection?.executable === active?.executable) return;
-    const action = await window.showInformationMessage(message, { modal: true }, "Use and Reload");
-    if (action !== "Use and Reload") return;
     await context.globalState.update(selectionKey, selection);
-    await commands.executeCommand("workbench.action.reloadWindow");
+    active = selection;
+    updateStatus();
+    await restart(active?.executable ?? defaultExecutable);
   }
 
   async function install(): Promise<void> {
@@ -58,8 +63,7 @@ export function registerPowerShellRuntime(context: ExtensionContext): string | u
       location: ProgressLocation.Notification,
       title: `Pow: Installing ${label}`,
     }, () => installPowerShellRelease(storage, release));
-    await switchTo({ label, executable },
-      `${label} ${existing ? "is already downloaded" : "was downloaded"}. Reload this window to use it now, or select it later from the PowerShell language status menu.`);
+    await switchTo({ label, executable });
   }
 
   async function select(): Promise<void> {
@@ -83,8 +87,7 @@ export function registerPowerShellRuntime(context: ExtensionContext): string | u
     });
     if (!choice) return;
     if (choice.install) await install();
-    else await switchTo(choice.selection,
-      `Reload this window to use ${choice.label} for PowerShell language features, debugging, and new shared terminals.`);
+    else await switchTo(choice.selection);
   }
 
   let running = false;
