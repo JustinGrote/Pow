@@ -58,6 +58,13 @@
           "default": true,
           "description": "Use PowerShell's completion API in a separate process in trusted workspaces when no shared terminal is open."
         },
+        "pow.sharedTerminal.timeout": {
+          "type": "number",
+          "default": 5,
+          "minimum": 1,
+          "maximum": 60,
+          "description": "Seconds to wait for completion from a busy or slow shared terminal before giving up. Static suggestions are shown while waiting."
+        },
         "pow.loadTerminalProfiles": {
           "type": "boolean",
           "default": true,

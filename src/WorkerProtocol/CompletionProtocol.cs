@@ -14,7 +14,8 @@ public sealed record CompletionEndpoint(string Name, string Secret)
 }
 
 [GenerateShape]
-public sealed partial record CompletionRequest(int Version, string Secret, string Text, int Offset, string? Directory = null);
+public sealed partial record CompletionRequest(
+    int Version, string Secret, string Text, int Offset, string? Directory = null, int TimeoutMilliseconds = 0);
 
 [GenerateShape]
 public sealed partial record CompletionReply(
@@ -26,9 +27,10 @@ public enum CompletionStatus { Ok, Busy, Failed }
 
 public static class CompletionProtocol
 {
-    public const int Version = 1;
+    public const int Version = 2;
     public const int MaximumTextLength = 100_000;
     public const int MaximumChoices = 128;
+    public const int MaximumTimeoutMilliseconds = 60_000;
     private static readonly MessagePackSerializer Serializer = new();
 
     public static Task SendAsync(Stream stream, CompletionRequest request, CancellationToken token) =>
@@ -51,7 +53,8 @@ public static class CompletionProtocol
     {
         var request = Serializer.Deserialize<CompletionRequest>(frame);
         if (request is not { Version: Version, Text.Length: <= MaximumTextLength, Offset: >= 0 } ||
-            request.Offset > request.Text.Length || request.Directory is { Length: > 32_767 })
+            request.Offset > request.Text.Length || request.Directory is { Length: > 32_767 } ||
+            request.TimeoutMilliseconds is < 0 or > MaximumTimeoutMilliseconds)
             throw new InvalidDataException("Invalid PowerShell session completion request.");
         return request;
     }

@@ -190,7 +190,8 @@ function M.open()
     })
     assert(job > 0, 'Could not start the PowerShell shared terminal')
     session.job = job
-    session.published = client:notify(completion_method, { pipeName = pipe, secret = secret })
+    session.published = client:notify(completion_method,
+      { pipeName = pipe, secret = secret, timeoutSeconds = vim.g.pow_shared_terminal_timeout })
     assert(session.published, 'Could not register the PowerShell completion session')
   end)
   if not ok then

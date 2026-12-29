@@ -58,6 +58,8 @@ To debug in that same runspace, load `nvim-dap`, set a breakpoint in a saved scr
 
 Run `:PowerShellLspTerminal` again from the workspace to show the existing terminal. Type `exit` in the terminal, wipe its buffer, or run `:trust ++remove /path/to/workspace` to close it. Changes to Neovim's trust database or LSP detach from the buffer that opted in also close the terminal and restore static completion; the editor does not re-prompt or restart it automatically.
 
+While waiting for shared-terminal completion, static suggestions arrive within about 850 ms and LSP work-done progress reports the delay. Neovim warns when the wait times out. Set `vim.g.pow_shared_terminal_timeout` before opening the terminal to change the wait in seconds (default 5, range 1 to 60). Late results are reused only for matching buffers; already-running completers are not forcibly stopped.
+
 With `POW_SERVER` set as above and `NVIM_DAP_PATH` pointing to your `nvim-dap` checkout, run the headless tests from the repository root. The shared terminal test uses isolated Neovim state and is verified with Neovim 0.13 and `nvim-dap` 0.10.0 on Linux.
 
 ```sh
