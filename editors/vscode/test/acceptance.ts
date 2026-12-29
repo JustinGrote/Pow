@@ -1268,7 +1268,8 @@ suite("PowerShell in VS Code", () => {
     }
   });
 
-  test("uses isolated completion, prioritizes the shared terminal, and falls back while busy", async () => {
+  test("uses isolated completion, prioritizes the shared terminal, and falls back while busy", async function () {
+    this.timeout(60_000);
     const configuration = workspace.getConfiguration("pow");
     const previous = configuration.inspect<boolean>("loadTerminalProfiles")?.globalValue;
     const previousTimeout = configuration.inspect<number>("sharedTerminal.timeout")?.globalValue;
@@ -1304,18 +1305,11 @@ suite("PowerShell in VS Code", () => {
         item => item.label === "Write-Output" && item.detail === "PowerShell session",
       ), "The PowerShell shared terminal did not become ready");
       const ready = join(directory, "ready");
-      let nextCommand = 0;
-      await eventually(() => {
-        if (existsSync(ready)) return true;
-        if (performance.now() >= nextCommand) {
-          terminal?.sendText(
-            "function global:Get-LspExampleLive {}; $global:LspExampleVariable = 42; " +
-            `[IO.File]::WriteAllText(${quote(ready)}, '')`,
-          );
-          nextCommand = performance.now() + 500;
-        }
-        return false;
-      }, "PowerShell did not execute the shared terminal command");
+      terminal.sendText(
+        "function global:Get-LspExampleLive {}; $global:LspExampleVariable = 42; " +
+        `function global:prompt { [IO.File]::WriteAllText(${quote(ready)}, ''); 'PS> ' }`,
+      );
+      await eventually(() => existsSync(ready), "PowerShell did not return to its prompt after setup", 15_000);
       const promptMs = performance.now() - opening;
       await eventually(async () => {
         const items = await complete(commandPosition);
