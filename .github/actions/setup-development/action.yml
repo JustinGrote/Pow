@@ -1,0 +1,14 @@
+name: Set up development environment
+description: Install the project toolchain and development dependencies
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-dotnet@v5
+      with:
+        global-json-file: global.json
+    - uses: oven-sh/setup-bun@v2
+      with:
+        bun-version-file: package.json
+    - name: Install development dependencies
+      shell: pwsh
+      run: ./scripts/Install-DevelopmentDependencies.ps1

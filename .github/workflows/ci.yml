@@ -29,26 +29,7 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-dotnet@v5
-        with:
-          global-json-file: global.json
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: '1.5.0'
-      - name: Install system dependencies
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang \
-            dbus-x11 \
-            libasound2t64 \
-            libgbm1 \
-            libnss3 \
-            xauth \
-            xvfb \
-            zlib1g-dev
+      - uses: ./.github/actions/setup-development
       - name: Install pinned PowerShell runtime
         env:
           POWERSHELL_VERSION: ${{ matrix.powershell.version }}
@@ -99,13 +80,8 @@ jobs:
         id: pester
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $package = Join-Path $env:RUNNER_TEMP 'Pester.6.3.0.nupkg'
-          $module = Join-Path $env:RUNNER_TEMP 'Pester.6.3.0'
-          Invoke-WebRequest https://cdn.powershellgallery.com/packages/pester.6.3.0.nupkg -OutFile $package
-          [IO.Compression.ZipFile]::ExtractToDirectory($package, $module)
           & $env:POW_PWSH -NoProfile -Command {
-            $module = Join-Path $env:RUNNER_TEMP 'Pester.6.3.0'
-            Import-Module (Join-Path $module 'Pester.psd1') -ErrorAction Stop
+            Import-Module Pester -RequiredVersion 6.3.0 -ErrorAction Stop
             Invoke-Pester -Configuration @{
               Run = @{ Path = './tests/PowerShellLsp.Module.Tests.ps1'; Exit = $true }
               TestResult = @{ Enabled = $true; OutputFormat = 'NUnit3'; OutputPath = './artifacts/test-results/pester.xml' }
@@ -114,7 +90,6 @@ jobs:
       - name: Package VS Code extension and build documentation
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          bun install --frozen-lockfile --ignore-scripts
           pwsh -NoProfile -File scripts/Build-VSCodeExtension.ps1
           bun run --cwd docs build
       - name: Run acceptance against the installed VS Code extension

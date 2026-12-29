@@ -1,0 +1,18 @@
+{
+  "name": "Pow",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "runArgs": ["--shm-size=1g"],
+  "features": {
+    "ghcr.io/devcontainers/features/dotnet:2": {
+      "version": "10.0.405"
+    },
+    "ghcr.io/devcontainers/features/powershell:2": {
+      "version": "7.4.22"
+    },
+    "ghcr.io/devcontainers-extra/features/bun:1": {
+      "version": "1.5.0"
+    }
+  },
+  "postCreateCommand": "pwsh -NoProfile -File scripts/Install-DevelopmentDependencies.ps1",
+  "waitFor": "postCreateCommand"
+}
