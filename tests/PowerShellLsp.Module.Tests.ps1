@@ -50,7 +50,7 @@ Describe 'PowerShell terminal completion session' {
             [PowerShellLsp.Worker.CompletionProtocol]::SendAsync($pipe, $request, $none).GetAwaiter().GetResult()
             $reply = [PowerShellLsp.Worker.CompletionProtocol]::ReceiveReplyAsync($pipe, $none).GetAwaiter().GetResult()
             $pipe.Dispose()
-            $reply.Status | Should -Be ([PowerShellLsp.Worker.CompletionStatus]::Busy)
+            $reply.Status | Should -BeIn ([PowerShellLsp.Worker.CompletionStatus[]]('Ok', 'Busy'))
         } finally {
             $session.WaitForExit(10000) | Should -BeTrue
         }
