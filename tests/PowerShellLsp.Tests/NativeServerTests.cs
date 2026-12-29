@@ -838,6 +838,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
     [Theory]
     [InlineData("foreach($x in 1,2){\n$x|%{$_}\n}\n", "foreach ($x in 1, 2) {\n    $x | % { $_ }\n}\n")]
     [InlineData("if($true){# comment\n$x=1\n}\n", "if ($true) {\n    # comment\n    $x = 1\n}\n")]
+    [InlineData("if($true){# comment\r\n$x=1\r\n}\r\n", "if ($true) {\r\n    # comment\r\n    $x = 1\r\n}\r\n")]
     public async Task FormattingPowerShellFilesResolvesOverlappingCorrections(string text, string expected)
     {
         var directory = Directory.CreateTempSubdirectory("pow-format-");

@@ -138,7 +138,10 @@ public static class RuleAnalysis
             return null;
 
         string oldText = text[start..end];
-        string newText = correction.CorrectionText;
+        // Specter inserts the OS line ending; keep the document's own.
+        int firstNewline = text.IndexOf('\n');
+        string newline = firstNewline < 0 ? Environment.NewLine : firstNewline > 0 && text[firstNewline - 1] == '\r' ? "\r\n" : "\n";
+        string newText = correction.CorrectionText.ReplaceLineEndings(newline);
         if (options.OnType)
         {
             int oldIndent = 0;
