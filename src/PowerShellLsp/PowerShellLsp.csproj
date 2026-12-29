@@ -6,10 +6,13 @@
     <PublishAot>true</PublishAot>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <TrimmerSingleWarn>false</TrimmerSingleWarn>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
+  <Import Project="TreeSitter.targets" />
   <ItemGroup>
     <PackageReference Include="StreamJsonRpc" Version="2.26.154" />
     <ProjectReference Include="../WorkerProtocol/WorkerProtocol.csproj" />
+    <None Include="ThirdPartyNotices.txt" CopyToPublishDirectory="PreserveNewest" />
     <None Include="../../module/*" Link="module/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
     <InternalsVisibleTo Include="PowerShellLsp.Tests" />
   </ItemGroup>

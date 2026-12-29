@@ -388,6 +388,28 @@ suite("PowerShell in VS Code", () => {
     }
   });
 
+  test("applies the semantic highlighting parser setting without a reload", async () => {
+    // Tree-sitter does not know the null-coalescing operator, so the two sources differ.
+    const document = await workspace.openTextDocument({ language: "powershell", content: "$a ?? $b\n" });
+    await window.showTextDocument(document);
+    const configuration = workspace.getConfiguration("pow");
+    const tokens = async () => (await commands.executeCommand<SemanticTokens | undefined>(
+      "vscode.provideDocumentSemanticTokens", document.uri,
+    ))?.data.join() ?? "";
+    try {
+      await configuration.update("semanticHighlighting.usePowerShellParser", false, true);
+      let treeSitter = "";
+      await eventually(async () => (treeSitter = await tokens()) !== "", "No tree-sitter tokens arrived", 30_000);
+      await configuration.update("semanticHighlighting.usePowerShellParser", true, true);
+      await eventually(async () => await tokens() !== treeSitter, "The parser pass did not turn on", 30_000);
+      await configuration.update("semanticHighlighting.usePowerShellParser", false, true);
+      await eventually(async () => await tokens() === treeSitter, "The parser pass did not turn off", 30_000);
+    } finally {
+      await configuration.update("semanticHighlighting.usePowerShellParser", undefined, true);
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
   test("provides semantic highlighting for PowerShell statement labels", async () => {
     const document = await workspace.openTextDocument({
       language: "powershell", content: ":outer while ($true) { break outer }\n",

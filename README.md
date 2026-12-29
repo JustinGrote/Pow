@@ -22,6 +22,8 @@ bun run --cwd docs build
 
 On Windows, use the `.exe` path and set environment variables with `$env:`. Keep `module/` next to the executable. `POW_PWSH` optionally sets the path to the PowerShell executable.
 
+Building the host downloads pinned, prebuilt tree-sitter libraries and places them next to the executable; keep them there too. See [TreeSitter.targets](src/PowerShellLsp/TreeSitter.targets).
+
 The VS Code tests use Mocha through `@vscode/test-cli`. To run or debug them from the [Extension Test Runner](https://marketplace.visualstudio.com/items?itemName=ms-vscode.extension-test-runner), build the extension and open [editors/vscode](editors/vscode) in VS Code with `POW_SERVER` set. Select the trusted, restricted, or workspace-diagnostics profile in the Testing view, or use **Test: Run Test at Cursor** or **Test: Debug Test at Cursor** from the TypeScript test file. The CLI runs all profiles by default and fails if a selected profile runs no tests. If the test bundles are missing, build the extension before running acceptance.
 
 The test host clears the standard GitHub CLI token variables. Avoid verbose VS Code launch logs in a shell with other credentials; Electron can log its startup environment.

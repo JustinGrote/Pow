@@ -1936,7 +1936,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             string[]? workspaceUris = null, object? foldingRange = null, bool? lensNavigation = null, bool inlineCompletion = false,
             string[]? completionItemDefaults = null, string[]? completionResolveProperties = null,
             bool? completionApplyKindSupport = null, bool? markupMessageSupport = null, object? signatureHelp = null,
-            bool workDoneProgress = false, object? initializationOptions = null)
+            bool workDoneProgress = false, object? initializationOptions = null, bool semanticTokensRefresh = false)
         {
             object? completionList = completionApplyKindSupport is { } support
                 ? new { itemDefaults = completionItemDefaults, applyKindSupport = support }
@@ -1959,7 +1959,11 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             {
                 capabilities = new
                 {
-                    textDocument, workspace = new { workspaceFolders = true, workspaceEdit = new { documentChanges = true } },
+                    textDocument, workspace = new
+                    {
+                        workspaceFolders = true, workspaceEdit = new { documentChanges = true },
+                        semanticTokens = semanticTokensRefresh ? new { refreshSupport = true } : null,
+                    },
                     window = lensNavigation.HasValue || workDoneProgress ? new
                     {
                         showDocument = lensNavigation is { } support2 ? new { support = support2 } : null,

@@ -8,7 +8,7 @@ using StreamJsonRpc;
 internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCompletionClient isolatedCompletion, PowerShellWorker ruleWorker,
     Func<PublishDiagnosticsParams, Task> publishDiagnostics, Func<JsonElement, WorkDoneProgressValue, Task> sendProgress,
     Func<string, LspRange?, bool, CancellationToken, Task<ShowDocumentResult>> showDocument, TerminalEditorServer terminalEditor,
-    SharedTerminalCompletion sharedTerminal)
+    SharedTerminalCompletion sharedTerminal, Func<Task> refreshSemanticTokens)
 {
     private const int DefaultTerminalTimeoutSeconds = 5;
     private const int MaxOpenDocuments = 128;
@@ -31,6 +31,8 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
     private bool noActiveSignatureParameter;
     private bool hierarchicalDocumentSymbols;
     private bool semanticLabels;
+    private bool semanticTokenRefresh;
+    private bool semanticParser = true;
     private bool collapsedFoldingText;
     private int foldingRangeLimit = int.MaxValue;
     private bool canShowDocuments;
@@ -81,6 +83,8 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
             value.Capabilities.TextDocument?.SignatureHelp?.SignatureInformation?.NoActiveParameterSupport == true;
         hierarchicalDocumentSymbols = value.Capabilities.TextDocument?.DocumentSymbol?.HierarchicalDocumentSymbolSupport == true;
         semanticLabels = value.Capabilities.TextDocument?.SemanticTokens?.TokenTypes?.Contains("label", StringComparer.Ordinal) == true;
+        semanticTokenRefresh = value.Capabilities.Workspace?.SemanticTokens?.RefreshSupport == true;
+        semanticParser = SemanticParserSetting(value.InitializationOptions) ?? true;
         var folding = value.Capabilities.TextDocument?.FoldingRange;
         collapsedFoldingText = folding?.FoldingRange?.CollapsedText == true;
         if (folding?.RangeLimit is { } limit)
@@ -461,6 +465,35 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
                 AddWorkspaceFolder(added.Uri);
             InvalidateWorkspace();
             workspaceDiagnosticState?.Discard();
+        }
+    }
+
+    [JsonRpcMethod("workspace/didChangeConfiguration", UseSingleObjectParameterDeserialization = true)]
+    public void DidChangeConfiguration(ConfigurationParams value)
+    {
+        EnsureRunning();
+        if (SemanticParserSetting(value.Settings) is not { } enabled || enabled == semanticParser)
+            return;
+
+        semanticParser = enabled;
+        if (semanticTokenRefresh)
+            _ = RefreshAfterConfigurationAsync();
+    }
+
+    private static bool? SemanticParserSetting(JsonElement settings) =>
+        settings.ValueKind == JsonValueKind.Object &&
+        settings.TryGetProperty("semanticHighlightingParser", out var value) &&
+        value.ValueKind is JsonValueKind.True or JsonValueKind.False ? value.GetBoolean() : null;
+
+    private async Task RefreshAfterConfigurationAsync()
+    {
+        try
+        {
+            await refreshSemanticTokens();
+        }
+        catch (Exception ex) when (ex is IOException or ConnectionLostException or ObjectDisposedException or RemoteInvocationException)
+        {
+            Console.Error.WriteLine($"PowerShell semantic highlighting refresh failed ({ex.GetType().Name}).");
         }
     }
 
@@ -1038,22 +1071,22 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
 
     [JsonRpcMethod("textDocument/semanticTokens/full", UseSingleObjectParameterDeserialization = true)]
     public Task<SemanticTokenResult> FullTokens(DocumentParams value, CancellationToken cancellationToken) =>
-        WithAnalysisAsync(value, static (document, result) => GetTokens(document, result), cancellationToken);
+        WithHighlightsAsync(value, static (document, highlights) => document.GetTokens(highlights), cancellationToken);
 
     [JsonRpcMethod("textDocument/semanticTokens/range", UseSingleObjectParameterDeserialization = true)]
     public Task<SemanticTokenResult> RangeTokens(SemanticTokenParams value, CancellationToken cancellationToken) =>
-        WithAnalysisAsync(new(value.TextDocument), (document, result) =>
+        WithHighlightsAsync(new(value.TextDocument), (document, highlights) =>
         {
             var range = value.Range ?? throw new LocalRpcException("A semantic-token range is required.") { ErrorCode = -32602 };
-            return new SemanticTokenResult(document.EncodeHighlights(result.Highlights,
+            return new SemanticTokenResult(document.EncodeHighlights(highlights,
                 RequestOffset(document, range.Start), RequestOffset(document, range.End)), null);
         }, cancellationToken);
 
     [JsonRpcMethod("textDocument/semanticTokens/full/delta", UseSingleObjectParameterDeserialization = true)]
     public Task<object> DeltaTokens(SemanticTokenParams value, CancellationToken cancellationToken) =>
-        WithAnalysisAsync<object>(new(value.TextDocument), (document, result) =>
+        WithHighlightsAsync<object>(new(value.TextDocument), (document, highlights) =>
         {
-            var current = GetTokens(document, result);
+            var current = document.GetTokens(highlights);
             if (value.PreviousResultId == current.ResultId)
                 return new SemanticTokenDelta(current.ResultId!, []);
             if (document.PreviousTokens is not { } previous || value.PreviousResultId != previous.ResultId)
@@ -1070,8 +1103,73 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
                 ? [] : [new(prefix, previous.Data.Length - prefix - suffix, current.Data[prefix..(current.Data.Length - suffix)])]);
         }, cancellationToken);
 
-    private static SemanticTokenResult GetTokens(TextSnapshot document, AnalysisResponse result) =>
-        document.Tokens ??= new(document.EncodeHighlights(result.Highlights), Guid.NewGuid().ToString("N"));
+    // With refresh support, answer from tree-sitter while the worker analyzes, then ask the client to request again.
+    // With the parser pass turned off, tree-sitter is the only source and no analysis starts.
+    private async Task<T> WithHighlightsAsync<T>(
+        DocumentParams value, Func<TextSnapshot, Highlight[], T> project, CancellationToken cancellationToken)
+    {
+        // Read once; a configuration change can arrive during a request.
+        bool useParser = semanticParser;
+        if (useParser && !semanticTokenRefresh)
+            return await WithAnalysisAsync(value, (document, result) => project(document, result.Highlights), cancellationToken);
+
+        EnsureRunning();
+        cancellationToken.ThrowIfCancellationRequested();
+        TextSnapshot snapshot;
+        Task<AnalysisResponse>? analysis = null;
+        lock (documents)
+        {
+            if (!documents.TryGetValue(value.TextDocument.Uri, out var open))
+                throw new LocalRpcException("The PowerShell buffer is not open.") { ErrorCode = -32602 };
+
+            snapshot = open;
+            if (useParser)
+            {
+                analysis = Analyze(snapshot, snapshot.Obsolete.Token);
+                if (analysis.IsCompletedSuccessfully && !IsDeferred(analysis.Result))
+                    return project(snapshot, analysis.Result.Highlights);
+            }
+        }
+
+        var fast = snapshot.FastHighlights ?? FastHighlighter.Highlight(snapshot.Text, semanticLabels);
+        lock (documents)
+        {
+            if (!documents.TryGetValue(value.TextDocument.Uri, out var open) || open != snapshot)
+                throw new LocalRpcException("The document changed.") { ErrorCode = -32801 };
+
+            fast = snapshot.FastHighlights ??= fast;
+            var result = project(snapshot, fast);
+            if (analysis is not null && snapshot.TokenRefresh != analysis)
+            {
+                snapshot.TokenRefresh = analysis;
+                _ = RefreshTokensAsync(analysis, fast, snapshot.Obsolete.Token);
+            }
+            return result;
+        }
+    }
+
+    // A deferred parse has no tokens, so the tree-sitter result stays.
+    private static bool IsDeferred(AnalysisResponse result) =>
+        result.Diagnostics is [{ Code: AnalysisProtocol.StaticParseDeferredCode }];
+
+    private async Task RefreshTokensAsync(Task<AnalysisResponse> analysis, Highlight[] fast, CancellationToken obsolete)
+    {
+        // Let the provisional response be written before asking for another request.
+        await Task.Yield();
+        try
+        {
+            var result = await analysis.WaitAsync(obsolete);
+            if (!obsolete.IsCancellationRequested && !IsDeferred(result) && !result.Highlights.AsSpan().SequenceEqual(fast))
+                await refreshSemanticTokens();
+        }
+        catch (OperationCanceledException) when (obsolete.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or TimeoutException or
+                                   System.ComponentModel.Win32Exception or InvalidOperationException or
+                                   ConnectionLostException or ObjectDisposedException or RemoteInvocationException)
+        {
+            Console.Error.WriteLine($"PowerShell semantic highlighting refresh failed ({ex.GetType().Name}).");
+        }
+    }
 
     private async Task<T> WithAnalysisAsync<T>(
         DocumentParams value, Func<TextSnapshot, AnalysisResponse, T> project, CancellationToken cancellationToken,

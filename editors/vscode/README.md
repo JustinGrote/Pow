@@ -8,6 +8,8 @@ Use **Pow: Select PowerShell** or the same language status menu to switch betwee
 
 The extension provides syntax diagnostics, function outlines, folding, expand selection, semantic highlighting (including statement labels, when supported by the theme), and navigation and completion for simple calls to functions in the same unsaved or saved document.
 
+Semantic highlighting arrives in two passes: a fast [tree-sitter](https://github.com/airbus-cert/tree-sitter-powershell) result first, then the PowerShell parser's result. To highlight with tree-sitter only, set `"pow.semanticHighlighting.usePowerShellParser": false`. The change applies immediately.
+
 Use the folding controls to collapse a multiline `<# ... #>` comment, including comment-based help. The opening and closing lines must not contain code next to the comment.
 
 The Problems view shows syntax errors and [Specter](https://github.com/rjmholt/Specter) lint findings for open buffers and, by default, for unopened `.ps1`, `.psm1`, and `.psd1` workspace files. After you open a PowerShell buffer, VS Code requests a bounded workspace scan and refreshes results as files change. Unsaved buffers take precedence over disk. To analyze only open files, set `"pow.workspaceDiagnostics": false` and run **Developer: Reload Window**. The scan does not run scripts or import referenced modules.

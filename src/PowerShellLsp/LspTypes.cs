@@ -37,7 +37,9 @@ internal sealed record CompletionResolveSupport(string[]? Properties);
 internal sealed record WindowClientCapabilities(ShowDocumentClientCapabilities? ShowDocument, bool WorkDoneProgress);
 internal sealed record ShowDocumentClientCapabilities(bool Support);
 internal sealed record WorkspaceClientCapabilities(WorkspaceEditClientCapabilities? WorkspaceEdit,
-    FileOperationsClientCapabilities? FileOperations, WorkspaceDiagnosticClientCapabilities? Diagnostics);
+    FileOperationsClientCapabilities? FileOperations, WorkspaceDiagnosticClientCapabilities? Diagnostics,
+    SemanticTokensWorkspaceClientCapabilities? SemanticTokens);
+internal sealed record SemanticTokensWorkspaceClientCapabilities(bool RefreshSupport);
 internal sealed record WorkspaceDiagnosticClientCapabilities;
 internal sealed record FileOperationsClientCapabilities(bool WillRename);
 internal sealed record WorkspaceEditClientCapabilities(bool DocumentChanges, bool SnippetEditSupport = false);
@@ -75,6 +77,7 @@ internal sealed record WorkspaceFolder(string Uri);
 internal sealed record WorkspaceFoldersParams(WorkspaceFoldersChange Event);
 internal sealed record WorkspaceFoldersChange(WorkspaceFolder[] Added, WorkspaceFolder[] Removed);
 internal sealed record WatchedFilesParams(FileEvent[] Changes);
+internal sealed record ConfigurationParams(JsonElement Settings);
 internal sealed record FileEvent(string Uri);
 internal sealed record WorkspaceSymbolParams(string Query, JsonElement WorkDoneToken);
 internal sealed record WorkspaceSymbolOptions(bool WorkDoneProgress);
@@ -252,6 +255,7 @@ internal sealed record SnippetString(string Value)
 [JsonSerializable(typeof(WorkspaceFoldersParams))]
 [JsonSerializable(typeof(FileRenameParams))]
 [JsonSerializable(typeof(WatchedFilesParams))]
+[JsonSerializable(typeof(ConfigurationParams))]
 [JsonSerializable(typeof(WorkspaceSymbolParams))]
 [JsonSerializable(typeof(WorkspaceSymbolOptions))]
 [JsonSerializable(typeof(WorkDoneProgressValue))]

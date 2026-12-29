@@ -40,6 +40,12 @@
           "scope": "window",
           "description": "Analyze every eligible PowerShell file in the workspace, including closed files, and refresh results as files change. Disable this to analyze only open files. Reload the window after changing this setting."
         },
+        "pow.semanticHighlighting.usePowerShellParser": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "Refine the fast tree-sitter semantic highlighting with the PowerShell parser. Disable this to highlight with tree-sitter only; diagnostics and other features still use the PowerShell parser. Changes apply immediately."
+        },
         "pow.analysis.enableRunspaceRules": {
           "type": "boolean",
           "default": false,
