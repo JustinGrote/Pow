@@ -1604,8 +1604,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
 
         var pipeName = $"pow-{Guid.NewGuid():N}";
         var secret = Guid.NewGuid().ToString("N");
-        using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        using var pipe = FakeTerminalSession(pipeName);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await server.RequestAsync("powershell/setCompletionSession", new { pipeName, secret });
         var response = server.RequestAsync("textDocument/completion", new { textDocument, position = new { line = 1, character = 1 } });
@@ -1650,6 +1649,11 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         await server.ShutdownAsync();
     }
 
+    // Buffered so a slow test reader cannot stall the client's request write past its completion deadline on Windows.
+    private static NamedPipeServerStream FakeTerminalSession(string pipeName) =>
+        new(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, 64 * 1024, 64 * 1024);
+
     [Fact]
     public async Task EditingTheDocumentCancelsPendingLiveCompletion()
     {
@@ -1661,8 +1665,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
 
         var pipeName = $"pow-{Guid.NewGuid():N}";
         var secret = Guid.NewGuid().ToString("N");
-        using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        using var pipe = FakeTerminalSession(pipeName);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await server.RequestAsync("powershell/setCompletionSession", new { pipeName, secret });
         var response = server.ExchangeAsync("textDocument/completion", new { textDocument, position = new { line = 0, character = 6 } });
