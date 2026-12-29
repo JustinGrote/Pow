@@ -1,8 +1,10 @@
 import { mkdirSync, rmdirSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "@vscode/test-cli";
 
 const vsix = process.env.POW_TEST_VSIX;
+const reportDir = process.env.POW_TEST_REPORT_DIR;
 if (vsix && process.env.POW_SERVER) {
   throw new Error("Unset POW_SERVER when testing the installed VSIX.");
 }
@@ -33,12 +35,14 @@ export default defineConfig([
   {
     ...common,
     label: "trusted",
+    ...(reportDir && { mocha: { ...common.mocha, reporter: "json", reporterOptions: { output: join(reportDir, "vscode-trusted.json") } } }),
     files: "dist/test/acceptance.cjs",
     launchArgs: ["--disable-workspace-trust"],
   },
   {
     ...common,
     label: "restricted",
+    ...(reportDir && { mocha: { ...common.mocha, reporter: "json", reporterOptions: { output: join(reportDir, "vscode-restricted.json") } } }),
     files: "dist/test/restricted.cjs",
     enableWorkspaceTrust: true,
     launchArgs: [
@@ -49,6 +53,7 @@ export default defineConfig([
   {
     ...common,
     label: "workspace-diagnostics",
+    ...(reportDir && { mocha: { ...common.mocha, reporter: "json", reporterOptions: { output: join(reportDir, "vscode-workspace-diagnostics.json") } } }),
     files: "dist/test/workspaceDiagnostics.cjs",
     workspaceFolder: "test/workspace-diagnostics.code-workspace",
     launchArgs: [

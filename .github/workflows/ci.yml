@@ -90,11 +90,13 @@ jobs:
           dotnet publish src/PowerShellLsp -c Release -o artifacts/server '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
           dotnet publish src/Pow -c Release -o artifacts/server/module/lib '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
       - name: Run tests against the published host
+        id: xunit
         run: |
           $hostName = if ($IsWindows) { 'pow.exe' } else { 'pow' }
           $env:POW_TEST_SERVER = (Resolve-Path "./artifacts/server/$hostName").Path
-          dotnet test tests/PowerShellLsp.Tests '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
+          dotnet test tests/PowerShellLsp.Tests --results-directory ./artifacts/test-results --logger 'trx;LogFileName=xunit.trx' '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
       - name: Run PowerShell unit tests
+        id: pester
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $package = Join-Path $env:RUNNER_TEMP 'Pester.6.3.0.nupkg'
@@ -104,7 +106,10 @@ jobs:
           & $env:POW_PWSH -NoProfile -Command {
             $module = Join-Path $env:RUNNER_TEMP 'Pester.6.3.0'
             Import-Module (Join-Path $module 'Pester.psd1') -ErrorAction Stop
-            Invoke-Pester -Configuration @{ Run = @{ Path = './tests/PowerShellLsp.Module.Tests.ps1'; Exit = $true } }
+            Invoke-Pester -Configuration @{
+              Run = @{ Path = './tests/PowerShellLsp.Module.Tests.ps1'; Exit = $true }
+              TestResult = @{ Enabled = $true; OutputFormat = 'NUnit3'; OutputPath = './artifacts/test-results/pester.xml' }
+            }
           }
       - name: Package VS Code extension and build documentation
         run: |
@@ -113,10 +118,36 @@ jobs:
           pwsh -NoProfile -File scripts/Build-VSCodeExtension.ps1
           bun run --cwd docs build
       - name: Run acceptance against the installed VS Code extension
+        id: vscode
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $env:POW_TEST_VSIX = (Resolve-Path ./artifacts/vscode/*.vsix).Path
+          $env:POW_TEST_REPORT_DIR = (Resolve-Path ./artifacts/test-results).Path
           pwsh -NoProfile -File scripts/Test-Worktree.ps1 -Suite VSCode -CodeVersion 1.151.1
+      - name: Report xUnit results
+        if: ${{ !cancelled() && steps.xunit.outcome != 'skipped' }}
+        uses: dorny/test-reporter@v3
+        with:
+          name: xUnit
+          report-title: xUnit
+          path: artifacts/test-results/xunit.trx
+          reporter: dotnet-trx
+      - name: Report Pester results
+        if: ${{ !cancelled() && steps.pester.outcome != 'skipped' }}
+        uses: dorny/test-reporter@v3
+        with:
+          name: Pester
+          report-title: Pester
+          path: artifacts/test-results/pester.xml
+          reporter: dotnet-nunit
+      - name: Report VS Code results
+        if: ${{ !cancelled() && steps.vscode.outcome != 'skipped' }}
+        uses: dorny/test-reporter@v3
+        with:
+          name: VS Code
+          report-title: VS Code
+          path: artifacts/test-results/vscode-*.json
+          reporter: mocha-json
       - if: matrix.powershell.version == '7.7.1'
         uses: actions/upload-artifact@v7
         with:
