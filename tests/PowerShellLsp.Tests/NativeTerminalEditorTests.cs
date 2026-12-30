@@ -8,18 +8,20 @@ public sealed partial class NativeServerTests
     [Fact]
     public async Task TerminalEditorMapsMessagesVersionedEditsAndEditorContext()
     {
+        var path = Path.Combine(Path.GetTempPath(), "test.ps1");
+        var uri = new System.Uri(path).AbsoluteUri;
         await using var server = new NativeServer();
         await server.InitializeAsync(lensNavigation: true, positionEncodings: ["utf-8"], editorRequests: true, applyEdit: true);
         var (pipeName, token) = await StartEditorSessionAsync(server);
         await server.SendAsync("textDocument/didOpen", null,
-            new { textDocument = new { uri = Uri, languageId = "powershell", version = 1, text = "a😀b\nline" } });
+            new { textDocument = new { uri, languageId = "powershell", version = 1, text = "a😀b\nline" } });
 
         // UTF-16 column 3 follows the surrogate pair, which is four UTF-8 code units.
-        var inserting = SendEditorAsync(pipeName, Request(token, EditorRequestKind.InsertText, uri: Uri, text: "x",
+        var inserting = SendEditorAsync(pipeName, Request(token, EditorRequestKind.InsertText, uri: uri, text: "x",
             range: EditorRange(0, 3, 0, 3), documentVersion: 1));
         var applyEdit = await ReadServerRequestAsync(server, "workspace/applyEdit");
         var change = applyEdit.GetProperty("params").GetProperty("edit").GetProperty("documentChanges")[0];
-        Assert.Equal(Uri, change.GetProperty("textDocument").GetProperty("uri").GetString());
+        Assert.Equal(uri, change.GetProperty("textDocument").GetProperty("uri").GetString());
         Assert.Equal(1, change.GetProperty("textDocument").GetProperty("version").GetInt32());
         var edit = change.GetProperty("edits")[0];
         Assert.Equal("x", edit.GetProperty("newText").GetString());
@@ -37,15 +39,15 @@ public sealed partial class NativeServerTests
 
         await server.SendAsync("textDocument/didChange", null, new
         {
-            textDocument = new { uri = Uri, version = 2 },
+            textDocument = new { uri, version = 2 },
             contentChanges = new[] { new { text = "a😀xb\nline" } },
         });
         // The editor pipe is a separate channel, so wait until the server has handled the change.
-        await server.RequestAsync("textDocument/foldingRange", new { textDocument = new { uri = Uri } });
+        await server.RequestAsync("textDocument/foldingRange", new { textDocument = new { uri } });
         Assert.Equal(EditorStatus.DocumentChanged, (await SendEditorAsync(pipeName, Request(token, EditorRequestKind.InsertText,
-            uri: Uri, text: "y", range: EditorRange(0, 0, 0, 0), documentVersion: 1))).Status);
+            uri: uri, text: "y", range: EditorRange(0, 0, 0, 0), documentVersion: 1))).Status);
         Assert.Equal(EditorStatus.InvalidRange, (await SendEditorAsync(pipeName, Request(token, EditorRequestKind.InsertText,
-            uri: Uri, text: "y", range: EditorRange(0, 6, 0, 6), documentVersion: 2))).Status);
+            uri: uri, text: "y", range: EditorRange(0, 6, 0, 6), documentVersion: 2))).Status);
         Assert.Equal(EditorStatus.Unauthorized, (await SendEditorAsync(pipeName,
             Request(new byte[32], EditorRequestKind.ShowMessage, text: "forged"))).Status);
 
@@ -62,19 +64,19 @@ public sealed partial class NativeServerTests
                 status = "ok",
                 context = new
                 {
-                    uri = Uri, languageId = "powershell", version = 2, text = "a😀xb\nline",
+                    uri, languageId = "powershell", version = 2, text = "a😀xb\nline",
                     selection = Range(0, 5, 0, 6), cursor = new { line = 0, character = 6 },
                 },
             },
         });
         var context = (await reading).Context;
         Assert.NotNull(context);
-        Assert.Equal("/test.ps1", context.Path);
+        Assert.Equal(Path.GetFullPath(path), context.Path);
         Assert.Equal(2, context.DocumentVersion);
         Assert.Equal(new EditorPosition(0, 3), context.Selection.Start);
         Assert.Equal(new EditorPosition(0, 4), context.Cursor);
 
-        var selecting = SendEditorAsync(pipeName, Request(token, EditorRequestKind.SetSelection, uri: Uri,
+        var selecting = SendEditorAsync(pipeName, Request(token, EditorRequestKind.SetSelection, uri: uri,
             range: EditorRange(0, 3, 1, 2), documentVersion: 2));
         var selection = await ReadServerRequestAsync(server, "powershell/editorRequest");
         Assert.Equal("setSelection", selection.GetProperty("params").GetProperty("kind").GetString());
