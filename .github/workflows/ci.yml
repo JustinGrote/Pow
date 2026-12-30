@@ -59,7 +59,7 @@ jobs:
           $env:POW_TEST_VSIX = (Resolve-Path ./artifacts/vscode/*.vsix).Path
           $null = New-Item -ItemType Directory -Force -Path ./artifacts/test-results
           $env:POW_TEST_REPORT_DIR = (Resolve-Path ./artifacts/test-results).Path
-          & ./scripts/Test-Worktree.ps1 -Suite VSCode -CodeVersion 1.151.1 -Label 'vscode'
+          & ./scripts/Test-Worktree.ps1 -Suite VSCode -CodeVersion 1.151.1
       - name: ✅ Report xUnit results
         if: ${{ !cancelled() && steps.xunit.outcome != 'skipped' }}
         uses: dorny/test-reporter@v3
