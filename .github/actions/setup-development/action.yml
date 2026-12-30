@@ -31,6 +31,8 @@ runs:
     - name: ⚡ Bun Restore
       env:
         GITHUB_TOKEN: ${{ github.token }}
+      shell: pwsh
       run: bun install --frozen-lockfile --ignore-scripts
     - name: ⚡ Dotnet Restore
+      shell: pwsh
       run: dotnet restore
