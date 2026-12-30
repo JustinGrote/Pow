@@ -5,6 +5,12 @@
   "type": "object",
   "properties": {
     "$schema": { "type": "string" },
+    "Preset": {
+      "description": "Formatting brace and whitespace style, like PSScriptAnalyzer's CodeFormatting presets. Explicit rule settings override it. Case-insensitive.",
+      "type": "string",
+      "pattern": "^(?i:otbs|allman|stroustrup)$",
+      "examples": ["OTBS", "Allman", "Stroustrup"]
+    },
     "BuiltinRulePreference": {
       "description": "Select the built-in rule set.",
       "enum": ["none", "default", "comprehensive"]
