@@ -37,7 +37,7 @@ export default defineConfig([
     label: "trusted",
     ...(reportDir && { mocha: { ...common.mocha, reporter: "json", reporterOptions: { output: join(reportDir, "vscode-trusted.json") } } }),
     files: "dist/test/acceptance.cjs",
-    launchArgs: ["--disable-workspace-trust"],
+    launchArgs: ["--disable-workspace-trust", "--disable-extension=GitHub.copilot-chat"],
   },
   {
     ...common,
@@ -48,6 +48,7 @@ export default defineConfig([
     launchArgs: [
       "--user-data-dir", fileURLToPath(new URL(".vscode-test/restricted-user-data", import.meta.url)),
       "--skip-welcome",
+      "--disable-extension=GitHub.copilot-chat",
     ],
   },
   {
@@ -59,6 +60,7 @@ export default defineConfig([
     launchArgs: [
       "--disable-workspace-trust",
       "--user-data-dir", fileURLToPath(new URL(".vscode-test/workspace-diagnostics-user-data", import.meta.url)),
+      "--disable-extension=GitHub.copilot-chat",
     ],
   },
 ]);

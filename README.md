@@ -4,7 +4,7 @@ An early PowerShell 7.4+ language server with a C# Native AOT host and a lazily 
 
 ## Build and test
 
-Use the .NET SDK selected by `global.json`, PowerShell 7.4+, Pester 6.3.0, Bun 1.5.0, and the [.NET Native AOT prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites) for your platform. Bun installs dependencies from `bun.lock` and runs TypeScript, Vite, Astro, VSIX packaging, and the VS Code Test CLI; no separate Node.js installation is needed for these commands. The extension and its Mocha tests still run in VS Code's own Node.js extension host. On Linux, the obsolete-request flow test uses Python 3; run the VS Code test command under `xvfb-run` if there is no display.
+Use the .NET SDK selected by `global.json`, PowerShell 7.4+, Pester 6.3.0, Bun 1.5.0, and the [.NET Native AOT prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites) for your platform. Bun installs dependencies from `bun.lock` and runs TypeScript, extension bundles, Astro, VSIX packaging, and the VS Code Test CLI; no separate Node.js installation is needed for these commands. The extension and its Mocha tests still run in VS Code's own Node.js extension host. On Linux, the obsolete-request flow test uses Python 3; run the VS Code test command under `xvfb-run` if there is no display.
 
 The [development container](.devcontainer/devcontainer.json) installs the core Linux toolchain and runs the same dependency setup used by CI and GitHub Copilot's Actions environment. Rebuild the container after changing its tool versions; keep them aligned with `global.json` and `package.json`. Neovim integration and Zed builds and smoke tests require additional editor-specific tools.
 

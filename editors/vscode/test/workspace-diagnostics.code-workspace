@@ -1,4 +1,7 @@
 {
   "folders": [{ "path": "../../../artifacts/vscode-workspace-diagnostics-fixture" }],
-  "settings": { "pow.workspaceDiagnostics": true }
+  "settings": {
+    "chat.disableAIFeatures": true,
+    "pow.workspaceDiagnostics": true
+  }
 }

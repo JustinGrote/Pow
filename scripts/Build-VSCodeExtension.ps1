@@ -33,7 +33,7 @@ $null = [IO.Directory]::CreateDirectory($output)
 $vsix = Join-Path $output "$($manifest.name)-$($manifest.version)-$target.vsix"
 $packager = Join-Path $extension 'node_modules/@vscode/vsce/vsce'
 
-bun run --cwd $extension build
+bun --cwd $extension run build
 $staging = [IO.Directory]::CreateTempSubdirectory('pow-vsix-')
 try {
     $dist = (New-Item -ItemType Directory -Path (Join-Path $staging.FullName 'dist')).FullName

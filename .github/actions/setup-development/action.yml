@@ -8,9 +8,8 @@ runs:
         path: |
           ~/.nuget/packages
           ~/.bun/install/cache
-          ~/.local/share/powershell/Modules/Pester/6.3.0
-          ~/Documents/PowerShell/Modules/Pester/6.3.0
-        key: ${{ runner.os }}-development-${{ hashFiles('**/*.csproj', '**/*.props', '**/*.targets', '**/package.json', 'bun.lock', 'global.json') }}
+          ~/.local/share/powershell/Modules
+        key: ${{ runner.os }}-development-${{ hashFiles('**/package.json', 'bun.lock', 'modules.requires.psd1', 'Directory.Packages.props') }}
         restore-keys: |
           ${{ runner.os }}-development-
     - uses: actions/setup-dotnet@v5
@@ -19,6 +18,21 @@ runs:
     - uses: oven-sh/setup-bun@v2
       with:
         bun-version-file: package.json
+    - name: Setup PowerShell Core (pwsh)
+      uses: mchave3/setup-pwsh@v1.0.0
+      with:
+        version: 7.7.1
+        github-token: ${{ github.token }}
     - name: Install development dependencies
       shell: pwsh
-      run: ./scripts/Install-DevelopmentDependencies.ps1
+      run: |
+        iwr bit.ly/modulefast | iex
+        Install-ModuleFast -Path modules.requires.psd1 -Verbose
+    - name: ⚡ Bun Restore
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      shell: pwsh
+      run: bun install --frozen-lockfile --ignore-scripts
+    - name: ⚡ Dotnet Restore
+      shell: pwsh
+      run: dotnet restore

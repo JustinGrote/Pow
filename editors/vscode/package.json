@@ -130,7 +130,8 @@
     ]
   },
   "scripts": {
-    "build": "bun --bun tsc --noEmit && bun --bun vite build && bun --bun vite build --mode test",
+    "lint": "bun lint && bun check",
+    "build": "bun lint && bun scripts/build.ts",
     "test:acceptance": "bun --bun vscode-test"
   },
   "dependencies": {
@@ -143,7 +144,6 @@
     "@vscode/test-cli": "0.0.16",
     "@vscode/test-electron": "4.0.0",
     "@vscode/vsce": "4.1.1",
-    "typescript": "6.0.3",
-    "vite": "8.4.6"
+    "typescript": "6.0.3"
   }
 }

@@ -1,12 +1,13 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
+using System.Text;
 using PowerShellLsp.Worker;
 
 /// <summary>
 /// The provisional, tree-sitter pass of semantic highlighting. It approximates the PowerShell parser's token kinds
 /// so that the worker's result changes as little as possible on screen.
 /// </summary>
-internal static partial class FastHighlighter
+internal static class FastHighlighter
 {
     private const string Library = "tree-sitter";
     private const string GrammarLibrary = "tree-sitter-powershell";
@@ -21,24 +22,28 @@ internal static partial class FastHighlighter
     private static readonly HashSet<string> Operators =
         ["=", "+=", "-=", "*=", "/=", "%=", "??=", "??", "+", "-", "*", "/", "%", "..", "++", "--", "!", ","];
 
-    internal static unsafe Highlight[] Highlight(string text, bool includeLabels)
+    internal static Highlight[] Highlight(string text, bool includeLabels)
     {
         var parser = ts_parser_new();
         nint tree = 0;
+        nint source = 0;
         try
         {
             if (ts_parser_set_language(parser, tree_sitter_powershell()) == 0)
                 throw new InvalidOperationException("The tree-sitter PowerShell grammar is incompatible with the runtime.");
-            fixed (char* source = text)
-                tree = ts_parser_parse_string_encoding(parser, 0, source, (uint)text.Length * sizeof(char), Utf16);
+            byte[] bytes = Encoding.Unicode.GetBytes(text);
+            source = Marshal.AllocHGlobal(Math.Max(bytes.Length, 2));
+            if (bytes.Length > 0)
+                Marshal.Copy(bytes, 0, source, bytes.Length);
+            tree = ts_parser_parse_string_encoding(parser, 0, source, (uint)bytes.Length, Utf16);
             var cursor = ts_tree_cursor_new(ts_tree_root_node(tree));
             try
             {
-                return Walk(&cursor, text, includeLabels);
+                return Walk(ref cursor, text, includeLabels);
             }
             finally
             {
-                ts_tree_cursor_delete(&cursor);
+                ts_tree_cursor_delete(ref cursor);
             }
         }
         finally
@@ -46,10 +51,12 @@ internal static partial class FastHighlighter
             if (tree != 0)
                 ts_tree_delete(tree);
             ts_parser_delete(parser);
+            if (source != 0)
+                Marshal.FreeHGlobal(source);
         }
     }
 
-    private static unsafe Highlight[] Walk(Cursor* cursor, string text, bool includeLabels)
+    private static Highlight[] Walk(ref Cursor cursor, string text, bool includeLabels)
     {
         var highlights = new List<Highlight>();
         var parents = new Stack<string>();
@@ -160,16 +167,16 @@ internal static partial class FastHighlighter
 
         while (true)
         {
-            var node = ts_tree_cursor_current_node(cursor);
+            var node = ts_tree_cursor_current_node(ref cursor);
             string type = TypeOf(node);
-            if (Visit(node, type) && ts_tree_cursor_goto_first_child(cursor) != 0)
+            if (Visit(node, type) && ts_tree_cursor_goto_first_child(ref cursor) != 0)
             {
                 parents.Push(type);
                 continue;
             }
-            while (ts_tree_cursor_goto_next_sibling(cursor) == 0)
+            while (ts_tree_cursor_goto_next_sibling(ref cursor) == 0)
             {
-                if (ts_tree_cursor_goto_parent(cursor) == 0)
+                if (ts_tree_cursor_goto_parent(ref cursor) == 0)
                     return [.. highlights];
                 parents.Pop();
             }
@@ -200,40 +207,40 @@ internal static partial class FastHighlighter
         private uint context0, context1, context2;
     }
 
-    [LibraryImport(GrammarLibrary)]
-    private static partial nint tree_sitter_powershell();
-    [LibraryImport(Library)]
-    private static partial nint ts_parser_new();
-    [LibraryImport(Library)]
-    private static partial void ts_parser_delete(nint parser);
-    [LibraryImport(Library)]
-    private static partial byte ts_parser_set_language(nint parser, nint language);
-    [LibraryImport(Library)]
-    private static unsafe partial nint ts_parser_parse_string_encoding(nint parser, nint oldTree, char* source, uint length, int encoding);
-    [LibraryImport(Library)]
-    private static partial void ts_tree_delete(nint tree);
-    [LibraryImport(Library)]
-    private static partial Node ts_tree_root_node(nint tree);
-    [LibraryImport(Library)]
-    private static partial Cursor ts_tree_cursor_new(Node node);
-    [LibraryImport(Library)]
-    private static unsafe partial void ts_tree_cursor_delete(Cursor* cursor);
-    [LibraryImport(Library)]
-    private static unsafe partial Node ts_tree_cursor_current_node(Cursor* cursor);
-    [LibraryImport(Library)]
-    private static unsafe partial byte ts_tree_cursor_goto_first_child(Cursor* cursor);
-    [LibraryImport(Library)]
-    private static unsafe partial byte ts_tree_cursor_goto_next_sibling(Cursor* cursor);
-    [LibraryImport(Library)]
-    private static unsafe partial byte ts_tree_cursor_goto_parent(Cursor* cursor);
-    [LibraryImport(Library)]
-    private static partial ushort ts_node_symbol(Node node);
-    [LibraryImport(Library)]
-    private static partial nint ts_node_type(Node node);
-    [LibraryImport(Library)]
-    private static partial byte ts_node_is_named(Node node);
-    [LibraryImport(Library)]
-    private static partial uint ts_node_start_byte(Node node);
-    [LibraryImport(Library)]
-    private static partial uint ts_node_end_byte(Node node);
+    [DllImport(GrammarLibrary, CallingConvention = CallingConvention.Cdecl)]
+    private static extern nint tree_sitter_powershell();
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern nint ts_parser_new();
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void ts_parser_delete(nint parser);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern byte ts_parser_set_language(nint parser, nint language);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern nint ts_parser_parse_string_encoding(nint parser, nint oldTree, nint source, uint length, int encoding);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void ts_tree_delete(nint tree);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern Node ts_tree_root_node(nint tree);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern Cursor ts_tree_cursor_new(Node node);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void ts_tree_cursor_delete(ref Cursor cursor);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern Node ts_tree_cursor_current_node(ref Cursor cursor);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern byte ts_tree_cursor_goto_first_child(ref Cursor cursor);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern byte ts_tree_cursor_goto_next_sibling(ref Cursor cursor);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern byte ts_tree_cursor_goto_parent(ref Cursor cursor);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern ushort ts_node_symbol(Node node);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern nint ts_node_type(Node node);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern byte ts_node_is_named(Node node);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern uint ts_node_start_byte(Node node);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern uint ts_node_end_byte(Node node);
 }
