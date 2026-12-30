@@ -92,7 +92,7 @@ suite("PowerShell in VS Code", () => {
     await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
   });
 
-  test("puts the official release channels ahead of compatible stable versions", async () => {
+  test("puts GitHub Latest first, ahead of the official channels and compatible stable versions", async () => {
     const fetch = globalThis.fetch;
     const release = (version: string, platform = "win-arm64.zip", prerelease = false) => ({
       tag_name: `v${version}`, prerelease, draft: false,
@@ -103,7 +103,7 @@ suite("PowerShell in VS Code", () => {
       [release("7.4.9"), release("7.7.0-preview.1", "win-arm64.zip", true),
         release("7.7.0-preview.2", "win-arm64.zip", true), release("7.7.0", "win-x64.zip"),
         ...Array.from({ length: 96 }, () => old)],
-      [release("7.4.22"), { ...release("7.8.0"), draft: true }],
+      [release("7.4.22"), release("7.4.10"), { ...release("7.8.0"), draft: true }],
     ];
     const requested: string[] = [];
     globalThis.fetch = async input => {
@@ -112,6 +112,9 @@ suite("PowerShell in VS Code", () => {
         return Response.json({
           StableReleaseTag: "v7.4.9", LTSReleaseTag: ["v7.3.12", "v7.4.22"], PreviewReleaseTag: "v7.7.0-preview.1",
         });
+      }
+      if (url.href === "https://api.github.com/repos/PowerShell/PowerShell/releases/latest") {
+        return Response.json(release("7.4.10"));
       }
       assert.equal(url.origin + url.pathname, "https://api.github.com/repos/PowerShell/PowerShell/releases");
       const page = url.searchParams.get("page") ?? "";
@@ -122,11 +125,12 @@ suite("PowerShell in VS Code", () => {
       const { channels, releases } = await listPowerShellReleases("win32", "arm64");
       assert.deepEqual(requested, ["1", "2"]);
       assert.deepEqual(channels.map(({ label, release }) => [label, release?.version]), [
-        ["Stable", "7.4.9"], ["LTS", "7.4.22"], ["Preview", "7.7.0-preview.1"],
+        ["$(star) GitHub Latest", "7.4.10"], ["Stable", "7.4.9"], ["LTS", "7.4.22"], ["Preview", "7.7.0-preview.1"],
       ]);
-      assert.equal(channels[2].release?.archive, "PowerShell-7.7.0-preview.1-win-arm64.zip");
+      assert.equal(channels[3].release?.archive, "PowerShell-7.7.0-preview.1-win-arm64.zip");
       assert.deepEqual(releases.map(({ version, archive }) => [version, archive]), [
-        ["7.4.22", "PowerShell-7.4.22-win-arm64.zip"], ["7.4.9", "PowerShell-7.4.9-win-arm64.zip"],
+        ["7.4.22", "PowerShell-7.4.22-win-arm64.zip"], ["7.4.10", "PowerShell-7.4.10-win-arm64.zip"],
+        ["7.4.9", "PowerShell-7.4.9-win-arm64.zip"],
       ]);
     } finally {
       globalThis.fetch = fetch;
@@ -185,7 +189,7 @@ suite("PowerShell in VS Code", () => {
     const archive = `powershell-${version}-${process.platform === "darwin" ? "osx" : "linux"}-${process.arch}.tar.gz`;
     const launches = join(scratch, "launches");
     const shellLiteral = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-    let choice = "Stable";
+    let choice = "$(star) GitHub Latest";
     let installedDirectory: string | undefined;
     let original: Terminal | undefined;
     let replacement: Terminal | undefined;
@@ -203,15 +207,22 @@ suite("PowerShell in VS Code", () => {
       globalThis.fetch = async input => {
         const url = new URL(String(input));
         if (url.hostname === "raw.githubusercontent.com") return Response.json({ StableReleaseTag: `v${version}` });
-        if (url.hostname === "api.github.com") return Response.json([{
-          tag_name: `v${version}`, draft: false, prerelease: false,
-          assets: [{ name: archive, state: "uploaded", digest: `sha256:${digest}` }],
-        }]);
+        if (url.hostname === "api.github.com") {
+          const release = {
+            tag_name: `v${version}`, draft: false, prerelease: false,
+            assets: [{ name: archive, state: "uploaded", digest: `sha256:${digest}` }],
+          };
+          return Response.json(url.pathname.endsWith("/latest") ? release : [release]);
+        }
         assert.equal(url.href, `https://github.com/PowerShell/PowerShell/releases/download/v${version}/${archive}`);
         return new Response(new Uint8Array(bytes));
       };
       Object.defineProperty(window, "showQuickPick", {
         value: async (items: readonly QuickPickItem[]) => {
+          if (choice === "$(star) GitHub Latest") {
+            assert.equal(items[0].label, choice);
+            assert.equal(items[0].description, version);
+          }
           const item = items.find(item => item.label === choice);
           assert.ok(item, `Missing runtime picker item: ${choice}`);
           const installed = items.find(item => item.label === `PowerShell ${version}` && item.detail);
