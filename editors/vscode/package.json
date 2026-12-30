@@ -130,9 +130,8 @@
     ]
   },
   "scripts": {
-    "clean": "bun -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true })\"",
     "lint": "bun lint && bun check",
-    "build": "bun lint && bun build src/extension.ts --outdir=dist --target=node --format=cjs --external=vscode --external=node:* --conditions=node,module,production --entry-naming=[name].cjs --minify && bun build test/acceptance.ts test/restricted.ts test/workspaceDiagnostics.ts --outdir=dist/test --target=node --format=cjs --external=vscode --external=node:* --conditions=node,module,production --entry-naming=[name].cjs --sourcemap=linked",
+    "build": "bun lint && bun scripts/build.ts",
     "test:acceptance": "bun --bun vscode-test"
   },
   "dependencies": {
