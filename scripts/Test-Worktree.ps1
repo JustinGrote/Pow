@@ -72,6 +72,9 @@ try {
             }
         } else {
             $diagnosticsFixture = Join-Path $root 'artifacts/vscode-workspace-diagnostics-fixture'
+            if ($env:POW_TEST_REPORT_DIR) {
+                [IO.Directory]::CreateDirectory($env:POW_TEST_REPORT_DIR)
+            }
             if (Test-Path -LiteralPath $diagnosticsFixture) {
                 Remove-Item -LiteralPath $diagnosticsFixture -Recurse -Force
             }
