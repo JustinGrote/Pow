@@ -28,6 +28,22 @@ async function retryCanceled<T>(action: () => Thenable<T>): Promise<T> {
   }
 }
 
+async function rmRetry(path: string): Promise<void> {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    try {
+      await rm(path, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (!(error instanceof Error) || !("code" in error) ||
+          !["EBUSY", "ENOTEMPTY", "EPERM"].includes(String(error.code))) {
+        throw error;
+      }
+      await delay(50 * (attempt + 1));
+    }
+  }
+  await rm(path, { recursive: true, force: true });
+}
+
 suite("PowerShell in VS Code", () => {
   suiteSetup(async () => {
     const root = workspace.workspaceFolders?.[0];
@@ -691,7 +707,7 @@ suite("PowerShell in VS Code", () => {
       assert.equal(window.activeTextEditor?.document.uri.toString(), dependency.toString());
     } finally {
       await commands.executeCommand("workbench.action.closeAllEditors");
-      await rm(directory, { recursive: true, force: true });
+      await rmRetry(directory);
     }
   });
 
@@ -718,7 +734,7 @@ suite("PowerShell in VS Code", () => {
         reference.uri.toString() === caller.toString() && reference.range.isEqual(new Range(1, 0, 1, 17))));
     } finally {
       await commands.executeCommand("workbench.action.closeAllEditors");
-      await rm(directory, { recursive: true, force: true });
+      await rmRetry(directory);
     }
   });
 
