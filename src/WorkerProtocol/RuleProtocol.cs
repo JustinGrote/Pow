@@ -15,11 +15,11 @@ public sealed record RuleFinding(int Start, int End, string Code, string Message
     RuleAstReference? AstNode, RuleCorrection[] Corrections);
 
 public sealed record RuleAstReference(int Start, int End, string Kind);
-public sealed record RuleCorrection(int Start, int End, string NewText, string Title);
+public sealed record RuleCorrection(int Start, int End, string NewText, string Title, string? SnippetText = null);
 
 public static class RuleProtocol
 {
-    public const int Version = 4;
+    public const int Version = 5;
     public const int MaximumRulePaths = 64;
     public const int MaximumFindings = 4096;
     public const int MaximumCodeLength = 512;
@@ -55,7 +55,7 @@ public static class RuleProtocol
                 !ValidRange(item.Start, item.End) ||
                 item.AstNode is { } node && (!ValidRange(node.Start, node.End) || node.Kind is not { Length: > 0 and <= MaximumCodeLength }) ||
                 item.Corrections.Any(static edit => edit is not { NewText.Length: <= CorrectionPayloadBudget, Title.Length: > 0 and <= MaximumMessageLength } ||
-                    !ValidRange(edit.Start, edit.End))))
+                    edit.SnippetText is { Length: > CorrectionPayloadBudget } || !ValidRange(edit.Start, edit.End))))
             throw new InvalidDataException("Invalid PowerShell rule response.");
         return reply;
     }

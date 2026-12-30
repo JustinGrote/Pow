@@ -142,6 +142,61 @@ public sealed partial class NativeServerTests
         finally { directory.Delete(true); }
     }
 
+    [Theory]
+    [InlineData("PlaceOpenBrace", """{"Enable":true,"NewLineAfter":false}""",
+        "if ($true) # keep\n{ 42\n}\n", "if ($true) { # keep\n 42\n}\n")]
+    [InlineData("UseCompatibleSyntax", """{"Enable":true,"TargetVersions":["5.1"]}""",
+        "$value = 1 + ($true ? 2 : 3)\n", "$value = 1 + ($(if ($true) { 2 } else { 3 }))\n")]
+    public async Task SpecterQuickFixPreservesExecutableCode(string rule, string configuration, string text, string expected)
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        Assert.Equal(expected, ApplyFormattingEdits(text, await ConfiguredRuleEditsAsync(server, rule, configuration, text)));
+        await server.ShutdownAsync();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SpecterHelpCorrectionUsesSnippetsOnlyWhenSupported(bool snippetEdits)
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync(snippetEdits: snippetEdits);
+        var edits = await ConfiguredRuleEditsAsync(server, "ProvideCommentHelp",
+            """{"Enable":true,"ExportedOnly":false,"VSCodeSnippetCorrection":true}""", "function Get-Example {}\n");
+        var edit = Assert.Single(edits.EnumerateArray());
+        if (snippetEdits)
+        {
+            Assert.Contains("${1:Short description}", edit.GetProperty("snippet").GetProperty("value").GetString());
+            Assert.False(edit.TryGetProperty("newText", out _));
+        }
+        else
+        {
+            Assert.Contains("Short description", edit.GetProperty("newText").GetString());
+            Assert.DoesNotContain("${", edit.GetProperty("newText").GetString());
+            Assert.False(edit.TryGetProperty("snippet", out _));
+        }
+        await server.ShutdownAsync();
+    }
+
+    private static async Task<JsonElement> ConfiguredRuleEditsAsync(NativeServer server, string rule, string configuration, string text)
+    {
+        var directory = Directory.CreateTempSubdirectory("pow-rule-fix-");
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(directory.FullName, "specter.json"),
+                $$$"""{"Rules":{"PS/{{{rule}}}":{{{configuration}}}}}""");
+            string uri = new Uri(Path.Combine(directory.FullName, "sample.ps1")).AbsoluteUri;
+            string root = new Uri(directory.FullName).AbsoluteUri;
+            await server.SendAsync("workspace/didChangeWorkspaceFolders", null,
+                new { @event = new { added = new[] { new { uri = root, name = "rules" } }, removed = Array.Empty<object>() } });
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri, version = 1, languageId = "powershell", text } });
+            return await RequestSpecterQuickFixEditsAsync(server, uri, rule);
+        }
+        finally { directory.Delete(true); }
+    }
+
     [Fact]
     public async Task EditorConfigCanDisableTrailingWhitespaceRuleAndFormatting()
     {

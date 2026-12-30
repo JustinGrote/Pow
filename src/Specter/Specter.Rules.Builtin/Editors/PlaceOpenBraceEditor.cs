@@ -82,6 +82,8 @@ namespace Specter.Rules.Builtin.Editors
             if (precedingExpr.Kind == TokenKind.Comment && k > 2)
             {
                 commentSuffix = " " + precedingExpr.Text;
+                if (k + 1 < tokens.Count && tokens[k + 1].Kind is not (TokenKind.NewLine or TokenKind.EndOfInput))
+                    commentSuffix += tokens[k - 1].Text;
                 precedingExpr = tokens[k - 3];
             }
 

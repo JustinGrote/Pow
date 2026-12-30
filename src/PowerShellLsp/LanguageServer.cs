@@ -283,7 +283,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
         var node = finding.AstNode is { } ast && ast.End <= document.Text.Length
             ? new DiagnosticAstReference(ast.Kind, document.Range(ast.Start, ast.End)) : null;
         var corrections = finding.Corrections.Where(edit => edit.End <= document.Text.Length)
-            .Select(edit => new DiagnosticCorrection(edit.Title, document.Range(edit.Start, edit.End), edit.NewText))
+            .Select(edit => new DiagnosticCorrection(edit.Title, document.Range(edit.Start, edit.End), edit.NewText, edit.SnippetText))
             .ToArray();
         return new(document.Range(finding.Start, finding.End), finding.Code, finding.Message, finding.Severity, "Specter",
             new(document.DiagnosticSnapshotId, node, corrections));

@@ -2054,7 +2054,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             string[]? completionItemDefaults = null, string[]? completionResolveProperties = null,
             bool? completionApplyKindSupport = null, bool? markupMessageSupport = null, object? signatureHelp = null,
             bool workDoneProgress = false, object? initializationOptions = null, bool semanticTokensRefresh = false,
-            bool diagnosticsRefresh = false, string[]? positionEncodings = null)
+            bool diagnosticsRefresh = false, string[]? positionEncodings = null, bool snippetEdits = false)
         {
             object? completionList = completionApplyKindSupport is { } support
                 ? new { itemDefaults = completionItemDefaults, applyKindSupport = support }
@@ -2080,7 +2080,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
                     general = positionEncodings is null ? null : new { positionEncodings },
                     textDocument, workspace = new
                     {
-                        workspaceFolders = true, workspaceEdit = new { documentChanges = true },
+                        workspaceFolders = true, workspaceEdit = new { documentChanges = true, snippetEditSupport = snippetEdits },
                         semanticTokens = semanticTokensRefresh ? new { refreshSupport = true } : null,
                         diagnostics = diagnosticsRefresh ? new { refreshSupport = true } : null,
                     },

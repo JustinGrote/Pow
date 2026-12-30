@@ -500,10 +500,13 @@ public static class RuleAnalysis
                 RuleProtocol.MaximumMessageLength);
             if (title.Length == 0 || replacement.Length > AnalysisProtocol.MaximumTextLength - (text.Length - (end - start)))
                 continue;
-            if (replacement.Length > budget - title.Length - 32)
+            string? snippet = (correction as SnippetCorrection)?.SnippetText;
+            int remaining = budget - title.Length - 32 - replacement.Length;
+            int snippetLength = snippet?.Length ?? 0;
+            if (snippetLength > remaining)
                 continue;
-            budget -= replacement.Length + title.Length + 32;
-            edits.Add(new(start, end, replacement, title));
+            budget = remaining - snippetLength;
+            edits.Add(new(start, end, replacement, title, snippet));
             if (edits.Count == MaximumCorrectionsPerFinding)
                 break;
         }

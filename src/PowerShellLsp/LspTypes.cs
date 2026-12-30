@@ -115,7 +115,8 @@ internal sealed record RuleDiagnosticData(Guid SnapshotId,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DiagnosticAstReference? AstNode,
     DiagnosticCorrection[] Corrections);
 internal sealed record DiagnosticAstReference(string Kind, LspRange Range);
-internal sealed record DiagnosticCorrection(string Title, LspRange Range, string NewText);
+internal sealed record DiagnosticCorrection(string Title, LspRange Range, string NewText,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SnippetText);
 [JsonConverter(typeof(DiagnosticMessageConverter))]
 internal abstract record DiagnosticMessage
 {

@@ -65,7 +65,7 @@ public enum HighlightKind
 
 public static class AnalysisProtocol
 {
-    public const int Version = 21;
+    public const int Version = 22;
     public const string StaticParseDeferredCode = "PowerShellLspStaticParseDeferred";
     public const int MaximumTextLength = 1_000_000;
     public const int MaximumFormatEdits = 4096;

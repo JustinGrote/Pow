@@ -63,6 +63,51 @@ public sealed partial class NativeServerTests
     }
 
     [Fact]
+    public async Task SpecterAndDelimiterQuickFixesCoexistOnPartialParse()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        await server.SendAsync("textDocument/didOpen", null, new
+        {
+            textDocument = new { uri = Uri, version = 1, languageId = "powershell", text = "gci\nif ($true) {" },
+        });
+        var actions = await server.RequestAsync("textDocument/codeAction", new
+        {
+            textDocument = new { uri = Uri }, range = Range(0, 0, 1, 12), context = new { only = new[] { "quickfix" } },
+        });
+        Assert.Equal(new[] { "Replace gci with Get-ChildItem", "Insert closing brace at end of file" },
+            actions.EnumerateArray().Select(action => action.GetProperty("title").GetString()));
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task MisleadingBacktickQuickFixRemovesOnlyTheSpacesAfterTheBacktick()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        const string header = "$null = @'\r\npreserve `  \r\n'@\r\n";
+        const string text = header + "Write-Output `  \r\n  42\r\n";
+        await server.SendAsync("textDocument/didOpen", null, new
+        {
+            textDocument = new { uri = Uri, version = 1, languageId = "powershell", text },
+        });
+        var edits = await RequestSpecterQuickFixEditsAsync(server, Uri, "MisleadingBacktick");
+        Assert.Equal(header + "Write-Output `\r\n  42\r\n", ApplyFormattingEdits(text, edits));
+        await server.ShutdownAsync();
+    }
+
+    private static async Task<JsonElement> RequestSpecterQuickFixEditsAsync(NativeServer server, string uri, string code)
+    {
+        var finding = Assert.Single(await SpecterDiagnosticsAsync(server, uri), item => item.GetProperty("code").GetString() == code);
+        var action = Assert.Single((await server.RequestAsync("textDocument/codeAction", new
+        {
+            textDocument = new { uri }, range = finding.GetProperty("range"),
+            context = new { diagnostics = new[] { finding }, only = new[] { "quickfix" } },
+        })).EnumerateArray());
+        return Assert.Single(action.GetProperty("edit").GetProperty("documentChanges").EnumerateArray()).GetProperty("edits");
+    }
+
+    [Fact]
     public async Task RunspaceRulesRunInTheWorkerOnlyWhenEnabled()
     {
         var root = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, $"runspace-rules-{Guid.NewGuid():N}"));

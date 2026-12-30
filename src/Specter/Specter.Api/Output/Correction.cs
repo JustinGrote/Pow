@@ -29,6 +29,17 @@ namespace Specter
         public Ast Ast { get; }
     }
 
+    public sealed class SnippetCorrection : Correction
+    {
+        public SnippetCorrection(IScriptExtent extent, string correctionText, string description, string snippetText)
+            : base(extent, correctionText, description)
+        {
+            SnippetText = snippetText;
+        }
+
+        public string SnippetText { get; }
+    }
+
     public class TokenCorrection : Correction
     {
         public TokenCorrection(Token correctedToken, string correctionText, string description)
