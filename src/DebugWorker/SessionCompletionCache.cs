@@ -244,12 +244,12 @@ internal sealed partial class SessionCompletionCache
 
     private static HashSet<string> VisibleDocumentVariables(ScriptBlockAst ast, int before)
     {
-        var current = ast.FindAll(node => node is ScriptBlockAst &&
+        var current = ast.FindAll(node => node is ScriptBlockAst block && !IsDotSourced(block) &&
                 node.Extent.StartOffset <= before && before < node.Extent.EndOffset, true)
             .OfType<ScriptBlockAst>().LastOrDefault() ?? ast;
         var visible = new HashSet<ScriptBlockAst>();
         for (Ast? parent = current; parent is not null; parent = parent.Parent)
-            if (parent is ScriptBlockAst block)
+            if (parent is ScriptBlockAst block && !IsDotSourced(block))
                 visible.Add(block);
 
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -297,13 +297,18 @@ internal sealed partial class SessionCompletionCache
         {
             for (Ast? parent = node.Parent; parent is not null; parent = parent.Parent)
             {
-                if (parent is ScriptBlockAst block)
+                if (parent is ScriptBlockAst block && !IsDotSourced(block))
                     return block;
                 if (parent is FunctionDefinitionAst function)
                     return function.Body;
             }
             return ast;
         }
+
+        static bool IsDotSourced(ScriptBlockAst block) =>
+            block.Parent is ScriptBlockExpressionAst
+                { Parent: CommandAst { InvocationOperator: TokenKind.Dot, CommandElements: [var head, ..] } } expression &&
+            ReferenceEquals(head, expression);
     }
 
     private static Token? TokenAt(IEnumerable<Token> tokens, int offset)
