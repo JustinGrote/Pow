@@ -116,7 +116,9 @@ public sealed partial class NativeServerTests
                                 {
                                     kind = "snippet",
                                     value = "  <#\r\n  .SYNOPSIS\r\n  ${1:Briefly describe what this function does.}\r\n\r\n" +
-                                        "  .DESCRIPTION\r\n  ${2:Describe how to use this function.}\r\n  #>\r\n$0",
+                                        "  .DESCRIPTION\r\n  ${2:Describe how to use this function.}\r\n\r\n" +
+                                        "  .EXAMPLE\r\n  ${3:Get-Target}\r\n\r\n" +
+                                        "  .NOTES\r\n  ${4:Add any additional notes.}\r\n  #>\r\n$0",
                                 },
                             },
                         },
@@ -148,7 +150,8 @@ public sealed partial class NativeServerTests
         {
             range = Range(0, 0, 0, 0),
             newText = "<#\n.SYNOPSIS\nBriefly describe what this function does.\n\n" +
-                ".DESCRIPTION\nDescribe how to use this function.\n#>\n",
+                ".DESCRIPTION\nDescribe how to use this function.\n\n" +
+                ".EXAMPLE\nGet-Target\n\n.NOTES\nAdd any additional notes.\n#>\n",
         });
         Assert.True(JsonElement.DeepEquals(expected, edit), edit.GetRawText());
 
@@ -157,7 +160,54 @@ public sealed partial class NativeServerTests
             textDocument = new { uri = Uri, version = 2 },
             contentChanges = new[] { new { range = edit.GetProperty("range"), text = edit.GetProperty("newText").GetString() } },
         });
-        Assert.Empty((await RequestHelpActionsAsync(server, Range(7, 10, 7, 10), "refactor.rewrite")).EnumerateArray());
+        Assert.Empty((await RequestHelpActionsAsync(server, Range(13, 10, 13, 10), "refactor.rewrite")).EnumerateArray());
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task CommentHelpSnippetDocumentsParamBlockParametersInOrderWithEscapedNames()
+    {
+        await using var server = new NativeServer();
+        await InitializeHelpActionsAsync(server, literalSupport: true, documentChanges: true);
+        const string source = "function Get-A$b {\n  param(\n    [Parameter(Mandatory)][string]$Name,\n" +
+            "    [int]${a$b},\n    ${x`}y},\n    ${p\\q}\n  )\n}\n";
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text = source } });
+
+        var action = Assert.Single((await RequestHelpActionsAsync(server, Range(0, 10, 0, 10), "refactor")).EnumerateArray());
+        var edit = Assert.Single(Assert.Single(action.GetProperty("edit").GetProperty("documentChanges").EnumerateArray())
+            .GetProperty("edits").EnumerateArray());
+        Assert.Equal("<#\n.SYNOPSIS\n${1:Briefly describe what this function does.}\n\n" +
+            ".DESCRIPTION\n${2:Describe how to use this function.}\n\n" +
+            ".PARAMETER Name\n${3:Describe the Name parameter.}\n\n" +
+            ".PARAMETER a\\$b\n${4:Describe the a\\$b parameter.}\n\n" +
+            ".PARAMETER x\\}y\n${5:Describe the x\\}y parameter.}\n\n" +
+            ".PARAMETER p\\\\q\n${6:Describe the p\\\\q parameter.}\n\n" +
+            ".EXAMPLE\n${7:Get-A\\$b}\n\n" +
+            ".NOTES\n${8:Add any additional notes.}\n#>\n$0",
+            edit.GetProperty("snippet").GetProperty("value").GetString());
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task CommentHelpPlainTextDocumentsInlineParameters()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        await server.SendAsync("textDocument/didOpen", null, new
+        {
+            textDocument = new { uri = Uri, version = 1, text = "\tfunction Get-Thing([string]$Name, $Count = 1) {}\r\n" },
+        });
+
+        var action = Assert.Single((await RequestHelpActionsAsync(server, Range(0, 11, 0, 11), "refactor")).EnumerateArray());
+        var edit = Assert.Single(Assert.Single(action.GetProperty("edit").GetProperty("documentChanges").EnumerateArray())
+            .GetProperty("edits").EnumerateArray());
+        Assert.Equal("\t<#\r\n\t.SYNOPSIS\r\n\tBriefly describe what this function does.\r\n\r\n" +
+            "\t.DESCRIPTION\r\n\tDescribe how to use this function.\r\n\r\n" +
+            "\t.PARAMETER Name\r\n\tDescribe the Name parameter.\r\n\r\n" +
+            "\t.PARAMETER Count\r\n\tDescribe the Count parameter.\r\n\r\n" +
+            "\t.EXAMPLE\r\n\tGet-Thing\r\n\r\n\t.NOTES\r\n\tAdd any additional notes.\r\n\t#>\r\n",
+            edit.GetProperty("newText").GetString());
         await server.ShutdownAsync();
     }
 
@@ -204,6 +254,7 @@ public sealed partial class NativeServerTests
             ("function Get-Target {}\n\n# Ambiguous following comment.", 0, 10, 10),
             ("function Get-Target {\n", 0, 10, 10),
             ("# using module example\nfunction Get-Target {}", 1, 10, 10),
+            ("function Get-Target(${a#>b}) {}", 0, 10, 10),
         ];
         int version = 1;
         foreach (var (text, line, start, end) in cases)

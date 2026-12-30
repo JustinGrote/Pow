@@ -44,7 +44,7 @@ Use **Format Document** or **Format Selection** to apply Specter's runspace-free
 
 Use **Quick Fix** on a Specter diagnostic to apply a correction when the rule provides one. On a lone missing delimiter diagnostic, **Quick Fix** can also insert a closing brace, parenthesis, or index bracket at the end of the file. The server checks that the delimiter edit clears the error; review the placement before keeping it.
 
-On the declaration name of a unique script-level function, choose **Refactor → Add comment-based help**. Fill in the synopsis and description, pressing **Tab** to move between the fields. The refactoring also offers a link to the PowerShell comment-based help guide. The action is not offered when existing comments or the declaration's placement make the edit uncertain.
+On the declaration name of a unique script-level function, choose **Refactor → Add comment-based help**. The help block includes `.SYNOPSIS`, `.DESCRIPTION`, a `.PARAMETER` entry for each declared parameter, an `.EXAMPLE` prefilled with the function name, and `.NOTES`. Fill in each field, pressing **Tab** to move to the next one. The refactoring also offers a link to the PowerShell comment-based help guide. The action is not offered when existing comments or the declaration's placement make the edit uncertain.
 
 Type a snippet prefix such as `function-advanced`, `param-block`, `parameter`, `class`, `enum`, `trycf`, `switch`, `foreach`, `foreach-object`, `splat`, `region`, `here-string`, `pscustomobject`, `describe`, `it`, `manifest`, `shouldprocess`, or `using-namespace`, or run **Snippets: Insert Snippet**. Region, try, here-string, `foreach`, and advanced function snippets wrap the selected text. Snippets work in Restricted Mode and do not need the language server.
 

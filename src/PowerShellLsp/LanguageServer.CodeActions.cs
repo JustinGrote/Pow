@@ -1,6 +1,7 @@
 using System.Text.Json;
 using PowerShellLsp.Worker;
 using StreamJsonRpc;
+using System.Text;
 
 internal sealed partial class LanguageServer
 {
@@ -148,8 +149,10 @@ internal sealed partial class LanguageServer
         if (HasNearbyComments(result, document, function))
             return null;
 
-        const string synopsis = "Briefly describe what this function does.";
-        const string description = "Describe how to use this function.";
+        string[] parameters = declaration.Parameters ?? [];
+        if (!SafeInHelpComment(function.Name) || !Array.TrueForAll(parameters, SafeInHelpComment))
+            return null;
+
         var whitespace = indent.ToString();
         int nextBreak = text[insertion..].IndexOfAny('\r', '\n');
         int newlineOffset = nextBreak >= 0 ? insertion + nextBreak : insertion - 1;
@@ -157,10 +160,19 @@ internal sealed partial class LanguageServer
             newlineOffset--;
         var newline = newlineOffset < 0 || text[newlineOffset] == '\n' ? "\n" :
             newlineOffset + 1 < text.Length && text[newlineOffset + 1] == '\n' ? "\r\n" : "\r";
-        var synopsisField = snippetEdits ? "${1:" + synopsis + "}" : synopsis;
-        var descriptionField = snippetEdits ? "${2:" + description + "}" : description;
-        var newText = $"{whitespace}<#{newline}{whitespace}.SYNOPSIS{newline}{whitespace}{synopsisField}{newline}{newline}" +
-            $"{whitespace}.DESCRIPTION{newline}{whitespace}{descriptionField}{newline}{whitespace}#>{newline}";
+        int tabStop = 0;
+        string Field(string value) => snippetEdits ? $"${{{++tabStop}:{EscapeSnippet(value)}}}" : value;
+        string Literal(string value) => snippetEdits ? EscapeSnippet(value) : value;
+        var help = new StringBuilder();
+        void Section(string heading, string content) => help.Append(help.Length == 0 ? "" : newline)
+            .Append(whitespace).Append(heading).Append(newline).Append(whitespace).Append(content).Append(newline);
+        Section(".SYNOPSIS", Field("Briefly describe what this function does."));
+        Section(".DESCRIPTION", Field("Describe how to use this function."));
+        foreach (var parameter in parameters)
+            Section(".PARAMETER " + Literal(parameter), Field($"Describe the {parameter} parameter."));
+        Section(".EXAMPLE", Field(function.Name));
+        Section(".NOTES", Field("Add any additional notes."));
+        var newText = $"{whitespace}<#{newline}{help}{whitespace}#>{newline}";
         if (text.Length + newText.Length > AnalysisProtocol.MaximumTextLength)
             return null;
 
@@ -169,6 +181,14 @@ internal sealed partial class LanguageServer
         return new("Add comment-based help", AddHelpKind, [],
             new([new(new(request.TextDocument.Uri, document.Version), [edit])]));
     }
+
+    // Keep generated names from ending the comment or spilling onto unindented lines.
+    private static bool SafeInHelpComment(string name) =>
+        name.AsSpan().IndexOfAny('\r', '\n') < 0 && !name.Contains("#>", StringComparison.Ordinal);
+
+    private static string EscapeSnippet(string value) =>
+        value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("$", "\\$", StringComparison.Ordinal)
+            .Replace("}", "\\}", StringComparison.Ordinal);
 
     private static bool OnlyIndentation(ReadOnlySpan<char> text) => text.IndexOfAnyExcept(' ', '\t') < 0;
 
