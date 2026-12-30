@@ -442,7 +442,7 @@ suite("PowerShell in VS Code", () => {
     }
   });
 
-  test("outlines PowerShell class and enum members from the unsaved buffer", async () => {
+  test("outlines PowerShell class and enum members, regions, and variables from the unsaved buffer", async () => {
     const document = await workspace.openTextDocument({
       language: "powershell",
       content: [
@@ -457,6 +457,9 @@ suite("PowerShell in VS Code", () => {
         "enum CounterState {",
         "    Ready = 1",
         "}",
+        "#region Setup",
+        "$settings = 1",
+        "#endregion",
       ].join("\n"),
     });
     const editor = await window.showTextDocument(document);
@@ -471,8 +474,10 @@ suite("PowerShell in VS Code", () => {
       assert.ok(symbols);
       assert.deepEqual(symbols.map(describe), [
         ["Outer", SymbolKind.Function], ["Counter", SymbolKind.Class], ["CounterState", SymbolKind.Enum],
+        ["Setup", SymbolKind.Namespace],
       ]);
-      const [outer, counter, state] = symbols;
+      const [outer, counter, state, setup] = symbols;
+      assert.deepEqual(setup.children?.map(describe) ?? [], [["$settings", SymbolKind.Variable]]);
       assert.deepEqual(outer.children?.map(describe) ?? [], [["Inner", SymbolKind.Function]]);
       assert.deepEqual(counter.children?.map(describe) ?? [], [
         ["Value", SymbolKind.Property], ["Counter", SymbolKind.Constructor], ["Read", SymbolKind.Method],

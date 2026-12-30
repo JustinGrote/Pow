@@ -416,6 +416,26 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
                 }
             }
 
+        foreach (var symbol in result.Outline ?? [])
+            symbols.Add(new(symbol.Start, symbol.End, new(symbol.Name, symbol.Kind switch
+            {
+                OutlineSymbolKind.Variable => 13,
+                OutlineSymbolKind.DataKey => 20,
+                _ => throw new InvalidDataException("Invalid PowerShell outline symbol kind."),
+            }, document.Range(symbol.Start, symbol.End), document.Range(symbol.NameStart, symbol.NameEnd))));
+
+        int declarations = symbols.Count;
+        foreach (var region in CommentRegions(document, result.Highlights))
+        {
+            // Unnamed regions only fold; a region crossing a declaration boundary cannot nest cleanly.
+            if (region.Label is null || symbols.Take(declarations).Any(symbol =>
+                    symbol.Start < region.Start && region.Start < symbol.End && symbol.End < region.End ||
+                    region.Start < symbol.Start && symbol.Start < region.End && region.End < symbol.End))
+                continue;
+            symbols.Add(new(region.Start, region.End, new(region.Label, 3,
+                document.Range(region.Start, region.End), document.Range(region.Start, region.MarkerEnd))));
+        }
+
         return NestDocumentSymbols(symbols);
     }
 
@@ -1111,9 +1131,25 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
 
     private static IEnumerable<FoldingRange> CommentFolds(TextSnapshot document, Highlight[] highlights, bool includeLabel)
     {
+        foreach (var comment in CommentRegions(document, highlights))
+        {
+            int line = document.LineAt(comment.Start), endLine = document.LineAt(comment.End);
+            if (!comment.Block)
+                yield return new(line, endLine, "region", includeLabel ? comment.Label : null);
+            else if (line < endLine && document.Text.AsSpan(comment.End, document.LineEnd(endLine) - comment.End).Trim().IsEmpty)
+                yield return new(line, endLine, "comment");
+        }
+    }
+
+    /// <summary>
+    /// Finds standalone block comments and matched <c>#region</c>/<c>#endregion</c> line comments. A region spans from
+    /// its opening marker to the end of its closing marker; unclosed regions and stray end markers are ignored.
+    /// </summary>
+    private static IEnumerable<CommentRegion> CommentRegions(TextSnapshot document, Highlight[] highlights)
+    {
         const string start = "#region";
         const string end = "#endregion";
-        var regions = new Stack<(int Line, string? Label)>();
+        var regions = new Stack<(int Start, int MarkerEnd, string? Label)>();
         foreach (var token in highlights)
         {
             if (token.Kind != HighlightKind.Comment)
@@ -1124,28 +1160,23 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
             if (!block && !opens && !IsRegionMarker(comment, end))
                 continue;
 
-            int line = document.LineAt(token.Start);
-            int lineStart = document.LineStart(line);
+            int lineStart = document.LineStart(document.LineAt(token.Start));
             if (!document.Text.AsSpan(lineStart, token.Start - lineStart).Trim().IsEmpty)
                 continue;
 
             if (block)
-            {
-                int endLine = document.LineAt(token.End);
-                if (line < endLine && document.Text.AsSpan(token.End, document.LineEnd(endLine) - token.End).Trim().IsEmpty)
-                    yield return new(line, endLine, "comment");
-            }
+                yield return new(token.Start, token.End, token.End, null, Block: true);
             else if (opens)
             {
                 var label = comment[start.Length..].Trim();
-                regions.Push((line, includeLabel && !label.IsEmpty ? label.ToString() : null));
+                regions.Push((token.Start, token.End, label.IsEmpty ? null : label.ToString()));
             }
             else if (regions.TryPop(out var region))
-            {
-                yield return new(region.Line, line, "region", region.Label);
-            }
+                yield return new(region.Start, token.End, region.MarkerEnd, region.Label, Block: false);
         }
     }
+
+    private readonly record struct CommentRegion(int Start, int End, int MarkerEnd, string? Label, bool Block);
 
     private static bool IsRegionMarker(ReadOnlySpan<char> comment, string marker) =>
         comment.StartsWith(marker, StringComparison.OrdinalIgnoreCase) &&

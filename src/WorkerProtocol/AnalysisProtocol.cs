@@ -25,7 +25,8 @@ public sealed record FormatEdit(int Start, int End, string NewText);
 public sealed partial record AnalysisResponse(
     int Version, ParseDiagnostic[] Diagnostics, FunctionSymbol[] Functions, Fold[] Folds, Highlight[] Highlights,
     FunctionOccurrence[] Occurrences, FileLink[] Links, bool HasDynamicInvocation, TypeAnalysis? TypeInfo,
-    CommandReference[]? ExternalCalls, FunctionCall[]? FunctionCalls, ParameterVariableUse[]? ParameterVariableUses);
+    CommandReference[]? ExternalCalls, FunctionCall[]? FunctionCalls, ParameterVariableUse[]? ParameterVariableUses,
+    OutlineSymbol[]? Outline = null);
 
 public sealed record ParseDiagnostic(int Start, int End, string Code, string Message);
 public sealed record FunctionSymbol(int Start, int End, string Name, int? NameStart = null, int? NameEnd = null,
@@ -47,8 +48,11 @@ public sealed record TypeSymbol(int Start, int End, int NameStart, int NameEnd, 
     TypeMemberSymbol[]? Members = null);
 public sealed record TypeMemberSymbol(int Start, int End, int NameStart, int NameEnd, string Name, TypeMemberKind Kind);
 public sealed record TypeReference(int Start, int End, string Name);
+/// <summary>An outline-only symbol: a script-scope variable assignment or a data-file hashtable key.</summary>
+public sealed record OutlineSymbol(int Start, int End, int NameStart, int NameEnd, string Name, OutlineSymbolKind Kind);
 
 public enum TypeMemberKind { Method, Property, Constructor, EnumMember }
+public enum OutlineSymbolKind { Variable, DataKey }
 
 public enum HighlightKind
 {
@@ -65,11 +69,12 @@ public enum HighlightKind
 
 public static class AnalysisProtocol
 {
-    public const int Version = 23;
+    public const int Version = 24;
     public const string StaticParseDeferredCode = "PowerShellLspStaticParseDeferred";
     public const int MaximumTextLength = 1_000_000;
     public const int MaximumFormatEdits = 4096;
     public const int MaximumParameterVariableUses = 4096;
+    public const int MaximumOutlineSymbols = 4096;
     private const int MaximumFrameLength = 8 * 1024 * 1024;
     private static readonly MessagePackSerializer Serializer = new();
 
@@ -88,7 +93,11 @@ public static class AnalysisProtocol
         if (response is not { Version: Version, Diagnostics: not null, Functions: not null, Folds: not null,
                               Highlights: not null, Occurrences: not null, Links: not null } ||
             response.TypeInfo is { Definitions: null } or { References: null } ||
-            response.ParameterVariableUses is { Length: > MaximumParameterVariableUses })
+            response.ParameterVariableUses is { Length: > MaximumParameterVariableUses } ||
+            response.Outline is { Length: > MaximumOutlineSymbols } ||
+            response.Outline?.Any(static symbol => symbol is null || string.IsNullOrEmpty(symbol.Name) ||
+                !Enum.IsDefined(symbol.Kind) || symbol.Start < 0 || symbol.Start > symbol.NameStart || symbol.NameStart > symbol.NameEnd ||
+                symbol.NameEnd > symbol.End) == true)
             throw new InvalidDataException("Invalid PowerShell analysis response.");
 
         return response;
