@@ -23,4 +23,7 @@ runs:
       with:
         version: 7.7.1
     - name: ⚡ Install PowerShell Modules
-      uses: JustinGrote/ModuleFast-action@v1.0.1
+      shell: pwsh
+      run: |
+        iwr bit.ly/modulefast | iex
+        Install-ModuleFast -Path modules.requires.psd1 -Verbose
