@@ -90,7 +90,7 @@ public sealed class StartRuleWorkerCommand : PSCmdlet
                     loadedConfiguration = configurationKey;
                     analyzer = RuleAnalysis.CreateWorkerAnalyzer(request.RulePaths, request.Configuration);
                 }
-                findings = RuleAnalysis.Analyze(analyzer, request.Text, request.Path);
+                findings = RuleAnalysis.Analyze(analyzer, request.Text, request.Path, request.Configuration);
             }
             catch (Exception ex)
             {

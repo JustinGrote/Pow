@@ -93,7 +93,11 @@ internal sealed class SpecterSettings
 
         if (configured is not null)
         {
-            value.Merge(configured, new JsonMergeSettings { PropertyNameComparison = StringComparison.OrdinalIgnoreCase });
+            value.Merge(configured, new JsonMergeSettings
+            {
+                PropertyNameComparison = StringComparison.OrdinalIgnoreCase,
+                MergeArrayHandling = MergeArrayHandling.Replace,
+            });
             if (type == typeof(CommonConfiguration) &&
                 configured.GetValue("Common", StringComparison.OrdinalIgnoreCase) is JObject commonConfiguration &&
                 commonConfiguration.GetValue("Enable", StringComparison.OrdinalIgnoreCase) is { } commonEnable)
@@ -133,9 +137,8 @@ internal sealed class SpecterSettings
                 result[name] = new CommonConfiguration(false);
             else if (configuration is not null)
                 result[name] = Configure(name, configuration, false);
-            else if (rules.TryGetValue(name, out var configured))
-                result[name] = new Specter.Configuration.Json.JsonRuleConfiguration(
-                    Configure(name, null, false).Common, configured);
+            else if (rules.ContainsKey(name))
+                result[name] = Deferred(name);
             else if (name == "PS/AvoidTrailingWhitespace")
                 result[name] = Configure(name, null, false);
             else
@@ -143,8 +146,29 @@ internal sealed class SpecterSettings
         }
         foreach (var name in rules.Keys)
             if (!result.ContainsKey(name))
-                result[name] = new Specter.Configuration.Json.JsonRuleConfiguration(
-                    Configure(name, null, false).Common, rules[name]);
+                result[name] = Deferred(name);
         return result;
+    }
+
+    // For rules whose configuration type is known only when Specter constructs them.
+    private Specter.Configuration.Json.JsonRuleConfiguration Deferred(string name)
+    {
+        var common = Configure(name, null, false).Common;
+        var value = (JObject)rules[name].DeepClone();
+        // The converted type reads Enable from Common, and some rules default it to false.
+        value["Common"] = new JObject { ["Enable"] = common.Enable };
+        return new(common, value);
+    }
+
+    // Filtered here because Specter drops ExcludePaths for rules without a CommonConfiguration.
+    internal bool IsExcluded(string rule, string? path)
+    {
+        if (!rules.TryGetValue(rule, out var configured))
+            return false;
+        var excluded = configured.GetValue("ExcludePaths", StringComparison.OrdinalIgnoreCase) ??
+            (configured.GetValue("Common", StringComparison.OrdinalIgnoreCase) as JObject)?
+                .GetValue("ExcludePaths", StringComparison.OrdinalIgnoreCase);
+        return excluded is JArray &&
+            new CommonConfiguration { ExcludePaths = excluded.ToObject<string[]>() }.IsPathExcluded(path);
     }
 }

@@ -103,6 +103,14 @@ namespace Specter.Instantiation
                     continue;
                 }
 
+                if (_ruleConfiguration is ILazyRuleConfiguration lazy
+                    && typeof(IRuleConfiguration).IsAssignableFrom(ctorParameter.ParameterType))
+                {
+                    ctorArgs[i] = lazy.AsTypedConfiguration(ctorParameter.ParameterType)
+                        ?? throw new System.IO.InvalidDataException($"Invalid configuration for rule '{_ruleInfo.FullName}'.");
+                    continue;
+                }
+
                 if (typeof(IRuleConfiguration).IsAssignableFrom(ctorParameter.ParameterType)
                     && _ruleConfiguration is null)
                 {

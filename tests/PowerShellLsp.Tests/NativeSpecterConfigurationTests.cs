@@ -143,6 +143,101 @@ public sealed partial class NativeServerTests
     }
 
     [Fact]
+    public async Task SpecterRuleSettingsConfigureDeferredRulesReplaceListsAndExcludePaths()
+    {
+        var directory = Directory.CreateTempSubdirectory("pow-specter-rules-");
+        try
+        {
+            string uri = new Uri(Path.Combine(directory.FullName, "generated.ps1")).AbsoluteUri;
+            string settings = Path.Combine(directory.FullName, "specter.json");
+            const string text = "function Get-Data {\ngci\n}\n";
+            await using var server = new NativeServer();
+            await server.InitializeAsync(rootUri: new Uri(directory.FullName).AbsoluteUri);
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri, version = 1, languageId = "powershell", text } });
+            async Task<string?[]> Codes() =>
+                [.. (await SpecterDiagnosticsAsync(server, uri)).Select(static item => item.GetProperty("code").GetString())];
+
+            await File.WriteAllTextAsync(settings, """
+                {"Rules":{"PS/AvoidUsingCmdletAliases":{"AllowList":["gci"]},"PS/UseSingularNouns":{"NounAllowList":[]}}}
+                """);
+            var codes = await Codes();
+            Assert.DoesNotContain("AvoidUsingCmdletAliases", codes);
+            Assert.Contains("UseSingularNouns", codes);
+
+            await File.WriteAllTextAsync(settings, """
+                {"Rules":{
+                  "PS/AvoidUsingCmdletAliases":{"ExcludePaths":["**/generated.ps1"]},
+                  "PS/UseConsistentIndentation":{"ExcludePaths":["**/generated.ps1"]}
+                }}
+                """);
+            Assert.DoesNotContain("AvoidUsingCmdletAliases", await Codes());
+            var edits = await server.RequestAsync("textDocument/formatting", new
+            {
+                textDocument = new { uri }, options = new { tabSize = 4, insertSpaces = true },
+            });
+            Assert.Equal(text, ApplyFormattingEdits(text, edits));
+            await server.ShutdownAsync();
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
+    public async Task FormattingAlignsAssignmentsAfterIndentationDespiteManyEditorConfigProperties()
+    {
+        var directory = Directory.CreateTempSubdirectory("pow-specter-align-");
+        try
+        {
+            string uri = new Uri(Path.Combine(directory.FullName, "example.ps1")).AbsoluteUri;
+            const string text = "$h = @{\n  a = 1\n        bbbb = 2\n}\n";
+            await File.WriteAllTextAsync(Path.Combine(directory.FullName, ".editorconfig"),
+                "root=true\n[*]\n" + string.Concat(Enumerable.Range(0, 300).Select(static i => $"unrelated_{i}=x\n")));
+            await using var server = new NativeServer();
+            await server.InitializeAsync(rootUri: new Uri(directory.FullName).AbsoluteUri);
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri, version = 1, languageId = "powershell", text } });
+            var edits = await server.RequestAsync("textDocument/formatting", new
+            {
+                textDocument = new { uri }, options = new { tabSize = 4, insertSpaces = true },
+            });
+            Assert.Equal("$h = @{\n    a    = 1\n    bbbb = 2\n}\n", ApplyFormattingEdits(text, edits));
+            await server.ShutdownAsync();
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ChangingTheSpecterPathUpdatesDiagnostics(bool pull)
+    {
+        var directory = Directory.CreateTempSubdirectory("pow-specter-setting-");
+        try
+        {
+            string uri = new Uri(Path.Combine(directory.FullName, "example.ps1")).AbsoluteUri;
+            await File.WriteAllTextAsync(Path.Combine(directory.FullName, "custom.json"),
+                """{"Rules":{"PS/AvoidUsingCmdletAliases":{"Enable":false}}}""");
+            await using var server = new NativeServer();
+            await server.InitializeAsync(pullDiagnostics: pull, rootUri: new Uri(directory.FullName).AbsoluteUri,
+                diagnosticsRefresh: pull);
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri, version = 1, languageId = "powershell", text = "gci\n" } });
+            if (!pull)
+                Assert.NotEmpty((await server.ReadPublishedDiagnosticsAsync()).GetProperty("diagnostics").EnumerateArray());
+            await server.SendAsync("workspace/didChangeConfiguration", null,
+                new { settings = new { specterConfigurationPath = "custom.json" } });
+            if (pull)
+            {
+                var request = await server.ReadAsync();
+                Assert.Equal("workspace/diagnostic/refresh", request.GetProperty("method").GetString());
+            }
+            else
+                Assert.Empty((await server.ReadPublishedDiagnosticsAsync()).GetProperty("diagnostics").EnumerateArray());
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
     public async Task OverlappingCorrectionsRespectDisjointFormattingRanges()
     {
         const string text = "if($true){# comment\n$x=1\n}\nforeach($x in 1,2){\n$x|%{$_}\n}\n";

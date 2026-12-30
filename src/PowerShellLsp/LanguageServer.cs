@@ -8,7 +8,7 @@ using StreamJsonRpc;
 internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCompletionClient isolatedCompletion, PowerShellWorker ruleWorker,
     Func<PublishDiagnosticsParams, Task> publishDiagnostics, Func<JsonElement, WorkDoneProgressValue, Task> sendProgress,
     Func<string, LspRange?, bool, CancellationToken, Task<ShowDocumentResult>> showDocument, TerminalEditorServer terminalEditor,
-    SharedTerminalCompletion sharedTerminal, Func<Task> refreshSemanticTokens)
+    SharedTerminalCompletion sharedTerminal, Func<Task> refreshSemanticTokens, Func<Task> refreshDiagnostics)
 {
     private const int DefaultTerminalTimeoutSeconds = 5;
     private const int MaxOpenDocuments = 128;
@@ -32,6 +32,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
     private bool hierarchicalDocumentSymbols;
     private bool semanticLabels;
     private bool semanticTokenRefresh;
+    private bool diagnosticRefresh;
     private bool semanticParser = true;
     private bool collapsedFoldingText;
     private int foldingRangeLimit = int.MaxValue;
@@ -86,6 +87,8 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
         semanticTokenRefresh = value.Capabilities.Workspace?.SemanticTokens?.RefreshSupport == true;
         semanticParser = SemanticParserSetting(value.InitializationOptions) ?? true;
         ApplySpecterSetting(value.InitializationOptions);
+        // Set after the initial settings, which must not send a request during initialize.
+        diagnosticRefresh = !pushDiagnostics && value.Capabilities.Workspace?.Diagnostics?.RefreshSupport == true;
         var folding = value.Capabilities.TextDocument?.FoldingRange;
         collapsedFoldingText = folding?.FoldingRange?.CollapsedText == true;
         if (folding?.RangeLimit is { } limit)
@@ -482,6 +485,18 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
             _ = RefreshAfterConfigurationAsync();
     }
 
+    private async Task RefreshDiagnosticsAsync()
+    {
+        try
+        {
+            await refreshDiagnostics();
+        }
+        catch (Exception ex) when (ex is IOException or ConnectionLostException or ObjectDisposedException or RemoteInvocationException)
+        {
+            Console.Error.WriteLine($"PowerShell diagnostic refresh failed ({ex.GetType().Name}).");
+        }
+    }
+
     private static bool? SemanticParserSetting(JsonElement settings) =>
         settings.ValueKind == JsonValueKind.Object &&
         settings.TryGetProperty("semanticHighlightingParser", out var value) &&
@@ -524,6 +539,8 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
                 if (pushDiagnostics)
                     foreach (var (uri, document) in documents)
                         _ = PublishSnapshotDiagnosticsAsync(uri, document);
+                if (diagnosticRefresh)
+                    _ = RefreshDiagnosticsAsync();
             }
         }
     }

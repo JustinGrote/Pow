@@ -202,7 +202,7 @@ public static class RuleAnalysis
     /// <summary>Built-in findings from the static worker.</summary>
     public static RuleFinding[] AnalyzeBuiltin(string text, string? path, SpecterOptions? options = null)
     {
-        return Analyze(options is null ? Builtin.Value : CreateStaticAnalyzer(options), text, path);
+        return Analyze(options is null ? Builtin.Value : CreateStaticAnalyzer(options), text, path, options);
     }
 
     /// <summary>Formats a script using runspace-free Specter formatting rules.</summary>
@@ -221,15 +221,18 @@ public static class RuleAnalysis
             if (skippedRules.Length > 0)
                 Console.Error.WriteLine($"Specter formatting rules requiring a runspace were skipped: {string.Join(", ", skippedRules)}.");
 
-            var edits = analyzer.AnalyzeScript(ast, tokens, options.Path)
-                .SelectMany(static diagnostic => diagnostic.Corrections ?? Array.Empty<Correction>())
-                .Select(correction => CreateFormatEdit(text, correction, options))
-                .Where(static edit => edit is not null)
-                .Select(static edit => edit!)
-                .OrderBy(static edit => edit.Start)
-                .ThenBy(static edit => edit.End)
-                .ToArray();
+            var settings = new SpecterSettings(options.Configuration);
+            FormatEdit[] Corrections(string source, ScriptBlockAst sourceAst, Token[] sourceTokens) =>
+                analyzer.AnalyzeScript(sourceAst, sourceTokens, options.Path)
+                    .Where(diagnostic => diagnostic.Rule is null || !settings.IsExcluded(diagnostic.Rule.FullName, options.Path))
+                    .SelectMany(static diagnostic => diagnostic.Corrections ?? Array.Empty<Correction>())
+                    .Select(correction => CreateFormatEdit(source, correction, options))
+                    .OfType<FormatEdit>()
+                    .OrderBy(static edit => edit.Start)
+                    .ThenBy(static edit => edit.End)
+                    .ToArray();
 
+            var edits = Corrections(text, ast, tokens);
             var uniqueEdits = new List<FormatEdit>(edits.Length);
             foreach (var edit in edits)
             {
@@ -259,9 +262,14 @@ public static class RuleAnalysis
                 var edit = uniqueEdits[i];
                 formatted.Remove(edit.Start, edit.End - edit.Start).Insert(edit.Start, edit.NewText);
             }
-            if (StaticPowerShellParser.TryParse(formatted.ToString(), out _, out _, out var formatErrors) is not null ||
-                formatErrors.Length != 0)
+            string result = formatted.ToString();
+            if (StaticPowerShellParser.TryParse(result, out var resultAst, out var resultTokens, out var formatErrors) is not null ||
+                resultAst is null || formatErrors.Length != 0)
                 return FormattingFailure("Specter formatting produced invalid PowerShell syntax.");
+
+            // Rules can depend on each other (alignment on indentation); then they must run in order.
+            if (Corrections(result, resultAst, resultTokens).Length > 0)
+                return FormatSequentially(text, options);
 
             return new(AnalysisProtocol.Version, uniqueEdits.ToArray());
         }
@@ -278,6 +286,20 @@ public static class RuleAnalysis
         public int OriginalEnd { get; } = end;
         public int Start { get; set; } = start;
         public int End { get; set; } = end;
+    }
+
+    // Mirrors Specter's BuiltinEditors order: alignment needs the columns that indentation produces.
+    private static readonly string[] FormattingOrder =
+    [
+        "PlaceCloseBrace", "PlaceOpenBrace", "UseConsistentWhitespace", "UseConsistentIndentation",
+        "AlignAssignmentStatement", "UseCorrectCasing", "AvoidTrailingWhitespace",
+        "AvoidSemicolonsAsLineTerminators", "AvoidUsingDoubleQuotesForConstantString", "AvoidExclaimOperator",
+    ];
+
+    private static int FormattingOrderOf(Type ruleType)
+    {
+        int index = Array.IndexOf(FormattingOrder, ruleType.Name);
+        return index < 0 ? FormattingOrder.Length : index;
     }
 
     private static FormatResponse FormatSequentially(string original, FormatOptions options)
@@ -312,11 +334,13 @@ public static class RuleAnalysis
 
         string text = original;
         var unrestricted = options with { Ranges = null };
-        foreach (var ruleType in BuiltinRules.DefaultRules)
+        var settings = new SpecterSettings(options.Configuration);
+        foreach (var ruleType in BuiltinRules.DefaultRules.OrderBy(FormattingOrderOf))
         {
             if (!typeof(IFormattingRule).IsAssignableFrom(ruleType) ||
                 !RuleInfo.TryGetFromRuleType(ruleType, out var info) || info is null || info.RequiresRunspace ||
-                options.OnType && info.Name != "UseConsistentIndentation")
+                options.OnType && info.Name != "UseConsistentIndentation" ||
+                settings.IsExcluded(info.FullName, options.Path))
                 continue;
 
             var (analyzer, _) = CreateFormattingAnalyzer(unrestricted, info.FullName);
@@ -392,13 +416,14 @@ public static class RuleAnalysis
         return new(AnalysisProtocol.Version, result.ToArray());
     }
 
-    public static RuleFinding[] Analyze(ScriptAnalyzer analyzer, string text, string? path)
+    public static RuleFinding[] Analyze(ScriptAnalyzer analyzer, string text, string? path, SpecterOptions? options = null)
     {
         if (StaticPowerShellParser.TryParse(text, out var ast, out var tokens, out _) is not null || ast is null)
             return [];
 
+        var settings = new SpecterSettings(options);
         return analyzer.AnalyzeScript(ast, tokens, path)
-            .Where(static diagnostic => diagnostic.Rule is { Name.Length: > 0 })
+            .Where(diagnostic => diagnostic.Rule is { Name.Length: > 0 } rule && !settings.IsExcluded(rule.FullName, path))
             .Take(RuleProtocol.MaximumFindings)
             .Select(diagnostic => new RuleFinding(
                 Math.Min(diagnostic.ScriptExtent.StartOffset, text.Length),

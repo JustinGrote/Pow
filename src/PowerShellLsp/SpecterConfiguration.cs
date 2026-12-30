@@ -8,6 +8,11 @@ internal sealed class SpecterConfiguration(string? configuredPath, string[] root
     private readonly Dictionary<string, EditorConfigFile> editorFiles = new(WorkspaceSymbolIndex.PathComparer);
     private readonly Dictionary<string, string?> discovered = new(WorkspaceSymbolIndex.PathComparer);
     private EditorConfigParser? editorParser;
+    private static readonly HashSet<string> ConsumedProperties = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "indent_style", "indent_size", "tab_width", "trim_trailing_whitespace",
+        "powershell_indent_style", "powershell_indent_size", "powershell_tab_width", "powershell_trim_trailing_whitespace",
+    };
 
     internal SpecterOptions ForFile(string? path)
     {
@@ -45,7 +50,10 @@ internal sealed class SpecterConfiguration(string? configuredPath, string[] root
                 }
                 return parsed;
             });
-            properties = new(editorParser.Parse(path).Properties, StringComparer.OrdinalIgnoreCase);
+            // Only what SpecterSettings reads crosses to the worker, which limits the property count.
+            properties = editorParser.Parse(path).Properties
+                .Where(static item => ConsumedProperties.Contains(item.Key))
+                .ToDictionary(static item => item.Key, static item => item.Value, StringComparer.OrdinalIgnoreCase);
         }
         return new(configuration.Text, configuration.Psd, configuration.Directory, properties);
     }

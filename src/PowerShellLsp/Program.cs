@@ -58,7 +58,8 @@ static async Task<int> RunLspAsync()
         new SharedTerminalCompletion((method, parameters, expectsReply) => expectsReply
             ? rpc.InvokeWithParameterObjectAsync(method, parameters, null, CancellationToken.None)
             : rpc.NotifyWithParameterObjectAsync(method, parameters, null)),
-        () => rpc.InvokeWithParameterObjectAsync("workspace/semanticTokens/refresh", null, null, CancellationToken.None));
+        () => rpc.InvokeWithParameterObjectAsync("workspace/semanticTokens/refresh", null, null, CancellationToken.None),
+        () => rpc.InvokeWithParameterObjectAsync("workspace/diagnostic/refresh", null, null, CancellationToken.None));
     rpc.AddLocalRpcTarget(RpcTargetMetadata.FromShape<LanguageServer>(), server, null);
     rpc.StartListening();
     var completed = await Task.WhenAny(server.Exited, rpc.Completion);

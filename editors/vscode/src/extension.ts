@@ -1,13 +1,14 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
-import { commands, debug, DebugAdapterExecutable, extensions, Position, Uri, window, workspace, WorkspaceEdit, type ExtensionContext, type Terminal } from "vscode";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { commands, debug, DebugAdapterExecutable, extensions, Position, RelativePattern, Uri, window, workspace, WorkspaceEdit, type ExtensionContext, type FileSystemWatcher, type Terminal } from "vscode";
 import type { LanguageClient } from "vscode-languageclient/node";
 import { matchesOpenDocumentVersions } from "./fileRename.js";
 import { registerPowerShellRuntime } from "./powerShellRuntime.js";
 
 let connection: { client: LanguageClient; dispose(): Promise<void> } | undefined;
 let starting: Promise<void> | undefined;
+let specterWatchers: FileSystemWatcher[] = [];
 let restarting: Promise<void> | undefined;
 let session: {
   terminal: Terminal;
@@ -134,6 +135,9 @@ export async function activate(context: ExtensionContext): Promise<void> {
   context.subscriptions.push(workspace.onDidGrantWorkspaceTrust(updateSession));
   // Relative custom rule paths resolve against the first workspace folder.
   context.subscriptions.push(workspace.onDidChangeWorkspaceFolders(updateSession));
+  context.subscriptions.push(workspace.onDidChangeWorkspaceFolders(watchSpecterConfiguration));
+  watchSpecterConfiguration();
+  context.subscriptions.push({ dispose: () => specterWatchers.forEach(watcher => watcher.dispose()) });
   context.subscriptions.push(workspace.onDidChangeConfiguration(event => {
     if (event.affectsConfiguration("pow.enableIsolatedCompletion") || event.affectsConfiguration("pow.analysis") ||
         event.affectsConfiguration("pow.sharedTerminal")) {
@@ -145,6 +149,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
       });
     }
     if (event.affectsConfiguration("pow.specter")) {
+      watchSpecterConfiguration();
       void publishHighlightingSettings().catch((error: unknown) => {
         void window.showErrorMessage(`Pow could not apply Specter settings: ${String(error)}`);
       });
@@ -158,6 +163,30 @@ export async function activate(context: ExtensionContext): Promise<void> {
   if (hasPowerShellDocuments()) {
     await start();
   }
+}
+
+// The client's own watcher misses other file names and files outside the workspace.
+function watchSpecterConfiguration(): void {
+  specterWatchers.forEach(watcher => watcher.dispose());
+  const configured = workspace.getConfiguration("pow").get("specter.configurationPath", "").trim();
+  const paths = !configured ? [] : isAbsolute(configured) ? [configured] :
+    (workspace.workspaceFolders ?? []).map(folder => resolve(folder.uri.fsPath, configured));
+  specterWatchers = paths.map(path => {
+    const watcher = workspace.createFileSystemWatcher(
+      new RelativePattern(Uri.file(dirname(path)), basename(path).replace(/[*?{}[\]]/g, "[$&]")));
+    // LSP FileChangeType: 1 created, 2 changed, 3 deleted.
+    const notify = (type: number) => (uri: Uri) => {
+      const client = connection?.client;
+      if (client?.isRunning()) {
+        void client.sendNotification("workspace/didChangeWatchedFiles",
+          { changes: [{ uri: client.code2ProtocolConverter.asUri(uri), type }] });
+      }
+    };
+    watcher.onDidCreate(notify(1));
+    watcher.onDidChange(notify(2));
+    watcher.onDidDelete(notify(3));
+    return watcher;
+  });
 }
 
 export async function createSpecterConfiguration(uri: Uri): Promise<boolean> {

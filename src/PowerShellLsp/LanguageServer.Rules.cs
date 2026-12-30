@@ -37,6 +37,11 @@ internal sealed partial class LanguageServer
             }
             workspaceDiagnosticState?.Discard();
             InvalidateWorkspace();
+            if (pushDiagnostics)
+                foreach (var (uri, document) in documents)
+                    _ = PublishSnapshotDiagnosticsAsync(uri, document);
+            if (diagnosticRefresh)
+                _ = RefreshDiagnosticsAsync();
         }
     }
 
