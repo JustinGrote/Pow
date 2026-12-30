@@ -153,17 +153,7 @@ public sealed partial class NativeServerTests
     {
         if (endpoint is null)
             return new NativeServer(dap: true);
-        const string variable = "POW_DAP_PIPE";
-        var previous = Environment.GetEnvironmentVariable(variable);
-        try
-        {
-            Environment.SetEnvironmentVariable(variable, endpoint);
-            return new NativeServer(dap: true);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable(variable, previous);
-        }
+        return new NativeServer(dap: true, terminalPipe: endpoint);
     }
 
     private static async Task WaitForTerminalOutputAsync(Process terminal, string expected, CancellationToken token)

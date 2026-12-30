@@ -2035,7 +2035,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         private readonly CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
         private int sequence;
 
-        internal NativeServer(string? pwshPath = null, bool dap = false)
+        internal NativeServer(string? pwshPath = null, bool dap = false, string? terminalPipe = null)
         {
             var path = Environment.GetEnvironmentVariable("POW_TEST_SERVER");
             Assert.False(string.IsNullOrEmpty(path), "Set POW_TEST_SERVER to the published native executable.");
@@ -2048,6 +2048,8 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             };
             if (pwshPath is not null)
                 startInfo.Environment["POW_PWSH"] = pwshPath;
+            if (terminalPipe is not null)
+                startInfo.Environment["POW_DAP_PIPE"] = terminalPipe;
             if (dap)
                 startInfo.ArgumentList.Add("dap");
             process = Process.Start(startInfo)!;
