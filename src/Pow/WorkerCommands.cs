@@ -133,8 +133,10 @@ public sealed class StartTerminalSessionCommand : PSCmdlet
         TerminalCompletionSession.Start(pipeName, secret, () =>
             events.GenerateEvent(completionCheckpoint, null,
                 [new Action(TerminalCompletionSession.CompleteOnIdle)], null), runspace);
-        events.SubscribeEvent(null, PSEngineEvent.OnIdle, Guid.NewGuid().ToString("N"), null,
-            (_, _) => TerminalCompletionSession.RefreshOnIdle(), true, false);
+        // A script-block handler runs on the pipeline thread, unlike a delegate.
+        var refresh = ScriptBlock.Create("[PowerShellLsp.Debugging.TerminalCompletionSession]::RefreshOnIdle()");
+        refresh.DebuggerHidden = true;
+        events.SubscribeEvent(null, null, PSEngineEvent.OnIdle, null, refresh, true, false);
         events.SubscribeEvent(null, PSEngineEvent.Exiting, Guid.NewGuid().ToString("N"), null,
             (_, _) => TerminalCompletionSession.Stop(), true, false);
     }

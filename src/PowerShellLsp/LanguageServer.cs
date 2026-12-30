@@ -843,7 +843,8 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
             return CompletionResult(local);
 
         var source = mode.Endpoint is null ? "Isolated PowerShell" : "PowerShell session";
-        var matches = reply.Choices.Select(item => new CompletionItem(item.Label, item.Kind, source, new(range, item.Text),
+        var matches = reply.Choices.Select(item => new CompletionItem(item.Label, item.Kind,
+                item.IsDocumentVariable ? "Variable in this document" : source, new(range, item.Text),
                 FilterText: string.Equals(item.Label, item.Text, StringComparison.OrdinalIgnoreCase) ? null : item.Text,
                 Documentation: item.Description))
             .Concat(local).DistinctBy(static item => item.TextEdit.NewText, StringComparer.OrdinalIgnoreCase).ToArray();

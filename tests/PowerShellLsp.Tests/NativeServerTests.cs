@@ -1644,7 +1644,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             new { textDocument, position = new { line, character = end } });
         var item = Assert.Single(result.EnumerateArray(), item => item.GetProperty("label").GetString() == label);
         Assert.Equal(kind, item.GetProperty("kind").GetInt32());
-        Assert.Equal("Isolated PowerShell", item.GetProperty("detail").GetString());
+        Assert.Equal(kind == 6 ? "Variable in this document" : "Isolated PowerShell", item.GetProperty("detail").GetString());
         var edit = item.GetProperty("textEdit");
         Assert.Equal(insertion, edit.GetProperty("newText").GetString());
         Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(Range(line, end - prefix.Length, line, end)),

@@ -24,14 +24,15 @@ public sealed partial record CompletionReply(
     int Version, int Start, int Length, CompletionChoice[] Choices, CompletionStatus Status = CompletionStatus.Ok,
     string? Purpose = null);
 
-public sealed record CompletionChoice(string Text, string Label, int Kind, string? Description = null);
+public sealed record CompletionChoice(string Text, string Label, int Kind, string? Description = null,
+    bool IsDocumentVariable = false);
 
 // Invoking is an interim notice that the session must run the completion for Purpose; the reply follows it.
 public enum CompletionStatus { Ok, Busy, Failed, Invoking }
 
 public static class CompletionProtocol
 {
-    public const int Version = 3;
+    public const int Version = 4;
     public const int MaximumTextLength = 100_000;
     public const int MaximumChoices = 128;
     public const int MaximumDescriptionLength = 1024;
@@ -73,7 +74,8 @@ public static class CompletionProtocol
             reply.Purpose is { Length: > 200 } ||
             reply.Choices.Any(static item =>
             item is not { Text.Length: > 0 and <= 2048, Label.Length: <= 2048, Kind: >= 1 and <= 25 } ||
-            item.Description is { Length: > MaximumDescriptionLength }))
+            item.Description is { Length: > MaximumDescriptionLength } ||
+            item.IsDocumentVariable && item.Kind != 6))
             throw new InvalidDataException("Invalid PowerShell session completion response.");
         return reply;
     }

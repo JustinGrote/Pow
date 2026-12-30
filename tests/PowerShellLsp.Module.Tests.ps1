@@ -150,6 +150,10 @@ Start-TerminalSession
                 $cached.Start + $cached.Length | Should -Be $case.Text.Length
             }
             (Complete '$PowCach').Choices.Description | Should -Be 'A cached value'
+            $variables = (Complete "`$powcachedvalue = 2`n`$PowCachedLocal = 3`n`$PowCach").Choices
+            $variables.Text -join ' ' | Should -BeExactly '$PowCachedLocal $powcachedvalue'
+            $variables.IsDocumentVariable | Should -Be @($true, $true)
+            $variables | Where-Object Description | Should -BeNullOrEmpty
             foreach ($case in @(
                     @{ Text = 'Get-PowArgument -Color '; Expected = "red 'dark red'" }
                     @{ Text = 'Get-PowArgument -Col:d'; Expected = "'dark red'" }

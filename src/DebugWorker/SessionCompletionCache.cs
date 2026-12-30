@@ -83,16 +83,33 @@ internal sealed partial class SessionCompletionCache
     private static string? Shorten(string? description) => string.IsNullOrWhiteSpace(description) ? null
         : description[..Math.Min(description.Length, CompletionProtocol.MaximumDescriptionLength)];
 
-    /// <summary>Adds descriptions to the variables and commands that PowerShell's own completion returned.</summary>
-    internal CompletionReply Annotate(CompletionReply reply) => reply with
+    internal static CompletionReply Annotate(SessionCompletionCache? cache, CompletionRequest request, CompletionReply reply)
     {
-        Choices = reply.Choices.Select(choice => choice.Kind switch
+        HashSet<string>? documentVariables = null;
+        if (reply.Choices.Any(static choice => choice.Kind == VariableKind) &&
+            StaticPowerShellParser.TryParse(request.Text, out var ast, out _, out _) is null && ast is not null)
+            documentVariables = BufferVariables(ast, reply.Start).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        return reply with
         {
-            CommandKind => choice with { Description = commandDescriptions.GetValueOrDefault(choice.Text) },
-            VariableKind => choice with { Description = VariableDescription(choice.Text.TrimStart('$', '@')) },
-            _ => choice,
-        }).ToArray(),
-    };
+            Choices = reply.Choices.Select(choice => choice.Kind switch
+            {
+                CommandKind => choice with { Description = cache?.commandDescriptions.GetValueOrDefault(choice.Text) },
+                VariableKind => AnnotateVariable(choice),
+                _ => choice,
+            }).ToArray(),
+        };
+
+        CompletionChoice AnnotateVariable(CompletionChoice choice)
+        {
+            var path = choice.Text.TrimStart('$', '@');
+            if (path is ['{', .., '}'])
+                path = path[1..^1];
+            return documentVariables?.Contains(path) == true
+                ? choice with { IsDocumentVariable = true }
+                : choice with { Description = cache?.VariableDescription(path) };
+        }
+    }
 
     // Only global variables are cached, so other scopes and drives have no description.
     private string? VariableDescription(string path) => variableDescriptions.GetValueOrDefault(
@@ -198,10 +215,13 @@ internal sealed partial class SessionCompletionCache
         var sigil = token.Extent.Text[..1];
         var scope = "";
         IEnumerable<string> names;
+        HashSet<string>? documentVariables = null;
         int colon = prefix.IndexOf(':');
         if (colon < 0)
-            // The buffer may define variables that the session has not run yet.
-            names = Sorted(variables.Concat(BufferVariables(ast, start)));
+        {
+            documentVariables = BufferVariables(ast, start).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            names = Sorted(documentVariables.Concat(variables));
+        }
         else
         {
             scope = prefix[..(colon + 1)];
@@ -216,8 +236,12 @@ internal sealed partial class SessionCompletionCache
 
         return Reply(start, token.Extent.EndOffset, names
             .Where(name => IsVariableName(name) && name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            .Select(name => new CompletionChoice($"{sigil}{scope}{name}", name, VariableKind,
-                VariableDescription(scope + name))));
+            .Select(name =>
+            {
+                bool fromDocument = documentVariables?.Contains(name) == true;
+                return new CompletionChoice($"{sigil}{scope}{name}", name, VariableKind,
+                    fromDocument ? null : VariableDescription(scope + name), fromDocument);
+            }));
     }
 
     private static IEnumerable<string> BufferVariables(ScriptBlockAst ast, int before) =>
