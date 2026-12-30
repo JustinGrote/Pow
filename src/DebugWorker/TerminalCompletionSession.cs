@@ -1,4 +1,5 @@
 using System.IO.Pipes;
+using System.Management.Automation.Runspaces;
 using Nerdbank.MessagePack;
 using PowerShellLsp.Worker;
 
@@ -10,31 +11,47 @@ public sealed class TerminalCompletionSession : IDisposable
     private readonly CancellationTokenSource lifetime = new();
     private readonly Task listener;
     private readonly Action requestReady;
+    private readonly Runspace? runspace;
+    private volatile SessionCompletionCache? cache;
     private PendingCompletion? pending;
     private bool completing;
 
-    private TerminalCompletionSession(string pipeName, string secret, Action requestReady)
+    private TerminalCompletionSession(string pipeName, string secret, Action requestReady, Runspace? runspace)
     {
         if (!CompletionEndpoint.IsValid(pipeName, secret))
             throw new ArgumentException("Expected a PowerShell LSP session endpoint.");
 
         this.requestReady = requestReady;
+        this.runspace = runspace;
+        Refresh();
         var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         listener = ListenAsync(pipe, secret, lifetime.Token);
     }
 
-    public static void Start(string pipeName, string secret, Action? requestReady = null)
+    public static void Start(string pipeName, string secret, Action? requestReady = null, Runspace? runspace = null)
     {
         if (active is not null)
             throw new InvalidOperationException("A PowerShell terminal session is already running.");
 
-        active = new(pipeName, secret, requestReady ?? (() => { }));
+        active = new(pipeName, secret, requestReady ?? (() => { }), runspace);
     }
 
     public static void Stop() => Interlocked.Exchange(ref active, null)?.Dispose();
 
     public static void CompleteOnIdle() => active?.CompletePending();
+
+    public static void RefreshOnIdle()
+    {
+        active?.Refresh();
+        CompleteOnIdle();
+    }
+
+    private void Refresh()
+    {
+        if (runspace is not null)
+            cache = SessionCompletionCache.Capture(runspace);
+    }
 
     private void CompletePending()
     {
@@ -47,7 +64,12 @@ public sealed class TerminalCompletionSession : IDisposable
             while (Interlocked.Exchange(ref pending, null) is { } work)
             {
                 if (!work.Reply.Task.IsCompleted)
-                    work.Reply.TrySetResult(PowerShellCompletion.Complete(work.Request, isolated: false));
+                {
+                    var reply = PowerShellCompletion.Complete(work.Request, isolated: false);
+                    // Completion can load modules, and whatever it found should be cached from now on.
+                    Refresh();
+                    work.Reply.TrySetResult(cache?.Annotate(reply) ?? reply);
+                }
             }
         }
         finally
@@ -79,6 +101,18 @@ public sealed class TerminalCompletionSession : IDisposable
 
                         var wait = TimeSpan.FromMilliseconds(request.TimeoutMilliseconds);
                         timeout.CancelAfter(wait + TimeSpan.FromSeconds(2));
+                        var (cached, purpose) = request.Hover
+                            ? (SessionCompletionCache.Describe(cache, request), "")
+                            : SessionCompletionCache.Complete(cache, request);
+                        if (cached is not null)
+                        {
+                            await CompletionProtocol.SendAsync(pipe, cached, timeout.Token);
+                            await pipe.ReadAsync(new byte[1], timeout.Token);
+                            continue;
+                        }
+                        // Sent first so the editor hears about it even if the session never answers.
+                        await CompletionProtocol.SendAsync(pipe, new CompletionReply(
+                            CompletionProtocol.Version, 0, 0, [], CompletionStatus.Invoking, purpose), timeout.Token);
                         var work = new PendingCompletion(request, new(TaskCreationOptions.RunContinuationsAsynchronously));
                         Interlocked.Exchange(ref pending, work);
                         requestReady();

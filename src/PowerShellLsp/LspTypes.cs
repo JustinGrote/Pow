@@ -205,7 +205,8 @@ internal sealed record SelectionRange(LspRange Range,
 internal sealed record CompletionOptions(bool ResolveProvider, string[] TriggerCharacters);
 internal sealed record CompletionItem(string Label, int Kind, string Detail, TextEdit TextEdit,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CompletionResolveData? Data = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FilterText = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FilterText = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Documentation = null);
 internal sealed record CompletionList<T>(bool IsIncomplete,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CompletionItemDefaults? ItemDefaults, T[] Items,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CompletionListApplyKinds? ApplyKind = null);
@@ -217,7 +218,8 @@ internal sealed record CompletionDefaultData([property: JsonPropertyName(Complet
 internal sealed record CompletionListItem(string Label, int Kind, string Detail,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TextEditText,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CompletionResolveData? Data,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FilterText);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FilterText,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Documentation);
 internal sealed record CompletionResolveData(
     [property: JsonPropertyName(CompletionResolveData.SnapshotProperty), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? SnapshotId,
     int Start)

@@ -31,6 +31,43 @@ Add-Type -TypeDefinition 'public static class TerminalTestBlock {
     }
 }'
 Import-Module $env:POW_TEST_MODULE
+function Get-PowCachedSample {}
+$PowCachedValue = 1
+(Get-Variable PowCachedValue).Description = 'A cached value'
+Set-Alias powsample Get-PowCachedSample -Description 'A cached alias'
+Add-Type -TypeDefinition @"
+using System.Collections;
+using System.Collections.Generic;
+using System.Management.Automation;
+using System.Management.Automation.Language;
+public class PowTestCompleter : IArgumentCompleter {
+    public IEnumerable<CompletionResult> CompleteArgument(string command, string parameter, string word, CommandAst ast, IDictionary bound) {
+        yield return new CompletionResult(word + "-from-" + bound["Color"]);
+    }
+}
+public class PowTestGenerator : IValidateSetValuesGenerator {
+    public string[] GetValidValues() { return new[] { "generated" }; }
+}
+"@
+class PowClassCompleter : System.Management.Automation.IArgumentCompleter {
+    [System.Collections.Generic.IEnumerable[System.Management.Automation.CompletionResult]] CompleteArgument(
+        [string] $command, [string] $parameter, [string] $word, [System.Management.Automation.Language.CommandAst] $ast,
+        [System.Collections.IDictionary] $bound) { return $null }
+}
+function Get-PowArgument {
+    param(
+        [Parameter()][ValidateSet('red', 'dark red')] $Color,
+        [DayOfWeek] $Day,
+        [ArgumentCompleter([PowTestCompleter])] $Compiled,
+        [ArgumentCompletions('alpha', 'beta')] $Text,
+        [ValidateSet([PowTestGenerator])] $Generated,
+        [ArgumentCompleter({ 'script' })] $Script,
+        [ArgumentCompletions('unused')] $Registered,
+        [ArgumentCompleter([PowClassCompleter])] $Class)
+}
+Set-Alias powarg Get-PowArgument
+Register-ArgumentCompleter -CommandName Get-PowArgument -ParameterName Registered -ScriptBlock { 'registered' }
+Register-ArgumentCompleter -Native -CommandName pownative -ScriptBlock { 'native' }
 Start-TerminalSession
 [TerminalTestBlock]::Wait()
 '@
@@ -47,12 +84,22 @@ Start-TerminalSession
         $none = [Threading.CancellationToken]::None
         $version = [PowerShellLsp.Worker.CompletionProtocol]::Version
         # The next client is only served promptly if this disconnected request is dropped.
-        $abandoned = [PowerShellLsp.Worker.CompletionRequest]::new($version, $secret, 'Get-Chi', 7, $null, 30000)
-        $request = [PowerShellLsp.Worker.CompletionRequest]::new($version, $secret, 'Get-Chi', 7, $null, 600)
+        $abandoned = [PowerShellLsp.Worker.CompletionRequest]::new($version, $secret, 'Get-ChildItem -Pa', 17, $null, 30000)
+        $request = [PowerShellLsp.Worker.CompletionRequest]::new($version, $secret, 'Get-ChildItem -Pa', 17, $null, 600)
         function Connect([int] $Timeout = 3000) {
             $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $name, 'InOut', 'Asynchronous')
             $pipe.Connect($Timeout)
             $pipe
+        }
+        function Receive($Pipe) {
+            [PowerShellLsp.Worker.CompletionProtocol]::ReceiveReplyAsync($Pipe, $none).GetAwaiter().GetResult()
+        }
+        function Complete([string] $Text) {
+            $pipe = Connect
+            $cached = [PowerShellLsp.Worker.CompletionRequest]::new($version, $secret, $Text, $Text.Length, $null, 600)
+            $null = [PowerShellLsp.Worker.CompletionProtocol]::SendAsync($pipe, $cached, $none).GetAwaiter().GetResult()
+            Receive $pipe
+            $pipe.Dispose()
         }
         try {
             $session.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(20)).GetAwaiter().GetResult() | Should -Be 'ready'
@@ -65,12 +112,75 @@ Start-TerminalSession
             $pipe = Connect
             $elapsed = [Diagnostics.Stopwatch]::StartNew()
             [PowerShellLsp.Worker.CompletionProtocol]::SendAsync($pipe, $request, $none).GetAwaiter().GetResult()
-            $reply = [PowerShellLsp.Worker.CompletionProtocol]::ReceiveReplyAsync($pipe, $none).GetAwaiter().GetResult()
+            $reply = Receive $pipe
+            $reply.Status | Should -Be ([PowerShellLsp.Worker.CompletionStatus]::Invoking)
+            $reply.Purpose | Should -Be 'parameter completion'
+            $reply = Receive $pipe
             $elapsed.Stop()
             $pipe.Dispose()
             $reply.Status | Should -Be ([PowerShellLsp.Worker.CompletionStatus]::Busy)
             $elapsed.ElapsedMilliseconds | Should -BeGreaterOrEqual 500
             $elapsed.ElapsedMilliseconds | Should -BeLessThan 2000
+
+            # The session is still blocked, so these can only come from the cache.
+            foreach ($case in @(
+                    @{ Text = 'Get-PowCach'; Expected = 'Get-PowCachedSample' }
+                    @{ Text = 'Import-Modu'; Expected = 'Import-Module' }
+                    @{ Text = 'Add-Ty'; Expected = 'Add-Type' }
+                    @{ Text = '"a $PowCach'; Expected = '$PowCachedValue' }
+                    @{ Text = '$global:PowCach'; Expected = '$global:PowCachedValue' }
+                    @{ Text = "`$PowLocal = 1`n`$PowLoc"; Expected = '$PowLocal' }
+                    @{ Text = '$env:PAT'; Expected = '$env:PATH' }
+                )) {
+                $cached = Complete $case.Text
+                $cached.Status | Should -Be ([PowerShellLsp.Worker.CompletionStatus]::Ok) -Because $case.Text
+                $cached.Choices.Text | Should -Contain $case.Expected
+                $cached.Start + $cached.Length | Should -Be $case.Text.Length
+            }
+            (Complete '$PowCach').Choices.Description | Should -Be 'A cached value'
+            foreach ($case in @(
+                    @{ Text = 'Get-PowArgument -Color '; Expected = "red 'dark red'" }
+                    @{ Text = 'Get-PowArgument -Col:d'; Expected = "'dark red'" }
+                    @{ Text = 'Get-PowArgument r'; Expected = 'red' }
+                    @{ Text = 'powarg -Color red Mon'; Expected = 'Monday' }
+                    @{ Text = 'powarg -Color red -Compiled x'; Expected = 'x-from-red' }
+                    @{ Text = 'powarg -Text a'; Expected = 'alpha' }
+                    @{ Text = 'powarg -Generated '; Expected = 'generated' }
+                    @{ Text = 'powarg -ErrorAction Sil'; Expected = 'SilentlyContinue' }
+                    @{ Text = 'Get-Date -DisplayHint DateT'; Expected = 'DateTime' }
+                )) {
+                $cached = Complete $case.Text
+                $cached.Status | Should -Be ([PowerShellLsp.Worker.CompletionStatus]::Ok) -Because $case.Text
+                $cached.Choices.Text -join ' ' | Should -Be $case.Expected -Because $case.Text
+                $cached.Start + $cached.Length | Should -Be $case.Text.Length -Because $case.Text
+            }
+            foreach ($case in @(
+                    @{ Text = 'powarg -Script '; Purpose = 'argument, path, or type completion' }
+                    @{ Text = 'powarg -Class '; Purpose = 'argument, path, or type completion' }
+                    @{ Text = 'powarg -Registered '; Purpose = 'argument completion (registered script completer)' }
+                    @{ Text = 'pownative '; Purpose = 'native argument completion (registered script completer)' }
+                    @{ Text = 'powarg -Color zzz'; Purpose = 'argument, path, or type completion' }
+                )) {
+                (Complete $case.Text).Purpose | Should -Be $case.Purpose -Because $case.Text
+            }
+            (Complete 'powsamp').Choices.Description | Should -Be 'A cached alias'
+            function Hover([string] $Text, [int] $Offset) {
+                $pipe = Connect
+                $hover = [PowerShellLsp.Worker.CompletionRequest]::new($version, $secret, $Text, $Offset, $null, 600, $true)
+                $null = [PowerShellLsp.Worker.CompletionProtocol]::SendAsync($pipe, $hover, $none).GetAwaiter().GetResult()
+                Receive $pipe
+                $pipe.Dispose()
+            }
+            $hover = Hover 'powsample; "a $global:PowCachedValue"' 25
+            $hover.Choices.Description | Should -Be 'A cached value'
+            $hover.Start | Should -Be 14
+            $hover.Length | Should -Be 22
+            (Hover 'powsample' 2).Choices.Description | Should -Be 'A cached alias'
+            (Hover 'param($PowCachedValue) $PowCachedValue' 25).Choices | Should -BeNullOrEmpty
+            (Hover 'Get-PowUnknown' 2).Status | Should -Be ([PowerShellLsp.Worker.CompletionStatus]::Ok)
+            (Complete 'Get-PowUnknown').Purpose | Should -BeLike 'command completion*'
+            (Complete '$PowUnknown').Purpose | Should -BeLike 'variable completion*'
+            (Complete '$PowCachedValue.').Purpose | Should -Be 'member or path completion'
         } finally {
             if (-not $session.HasExited) {
                 $session.StandardInput.WriteLine('release')

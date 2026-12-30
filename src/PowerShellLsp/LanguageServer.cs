@@ -668,18 +668,55 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
         }, cancellationToken);
 
     [JsonRpcMethod("textDocument/hover", UseSingleObjectParameterDeserialization = true)]
-    public Task<Hover?> Hover(DocumentPositionParams value, CancellationToken cancellationToken) =>
-        WithAnalysisAsync<Hover?>(new(value.TextDocument), (document, result) =>
+    public async Task<Hover?> Hover(DocumentPositionParams value, CancellationToken cancellationToken)
+    {
+        var (document, offset, local, obsolete, deferred) = await WithAnalysisAsync(new(value.TextDocument), (snapshot, result) =>
         {
-            int offset = RequestOffset(document, value.Position);
-            if (FindLocalFunction(result, offset) is { } function)
-                return new(new("plaintext", $"PowerShell function {function.Declaration.Name} (this document)"),
-                    document.Range(function.Occurrence.Start, function.Occurrence.End));
-            if (FindLocalParameter(document, result, offset) is { Argument: { } argument } parameter)
-                return new(new("plaintext", $"PowerShell parameter -{parameter.ParameterName} of {parameter.FunctionName} (this document)"),
-                    document.Range(argument.Start, argument.End));
-            return null;
+            int position = RequestOffset(snapshot, value.Position);
+            return (snapshot, position, LocalHover(snapshot, result, position), snapshot.Obsolete.Token,
+                result.Diagnostics.Any(static diagnostic => diagnostic.Code == AnalysisProtocol.StaticParseDeferredCode));
         }, cancellationToken);
+        if (deferred || Volatile.Read(ref completionMode) is not { } mode || document.Text.Length > CompletionProtocol.MaximumTextLength ||
+            offset >= document.Text.Length || char.IsWhiteSpace(document.Text[offset]))
+            return local;
+
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, obsolete);
+        CompletionReply? reply;
+        try
+        {
+            reply = mode.Endpoint is { } endpoint
+                ? await TerminalCompletionClient.TryCompleteAsync(endpoint, document.Text, offset, TimeSpan.FromMilliseconds(500),
+                    static _ => Task.CompletedTask, waiting.Token, hover: true)
+                : await isolatedCompletion.TryCompleteAsync(value.TextDocument.Uri, document.Text, offset, waiting.Token, hover: true);
+        }
+        catch (OperationCanceledException) when (obsolete.IsCancellationRequested)
+        {
+            throw new LocalRpcException("The document changed.") { ErrorCode = -32801 };
+        }
+        if (obsolete.IsCancellationRequested)
+            throw new LocalRpcException("The document changed.") { ErrorCode = -32801 };
+        if (reply is not { Status: CompletionStatus.Ok, Choices: [{ Description: { } description } choice] } ||
+            reply.Start < 0 || reply.Start > offset || reply.Length < 0 || reply.Length > document.Text.Length - reply.Start ||
+            !ReferenceEquals(mode, Volatile.Read(ref completionMode)))
+            return local;
+
+        if (local is not null)
+            return local with { Contents = new("plaintext", $"{local.Contents.Value}\n\n{description}") };
+        var kind = choice.Kind == 6 ? "variable" : "command";
+        return new(new("plaintext", $"PowerShell {kind} {choice.Label}\n\n{description}"),
+            document.Range(reply.Start, reply.Start + reply.Length));
+    }
+
+    private static Hover? LocalHover(TextSnapshot document, AnalysisResponse result, int offset)
+    {
+        if (FindLocalFunction(result, offset) is { } function)
+            return new(new("plaintext", $"PowerShell function {function.Declaration.Name} (this document)"),
+                document.Range(function.Occurrence.Start, function.Occurrence.End));
+        if (FindLocalParameter(document, result, offset) is { Argument: { } argument } parameter)
+            return new(new("plaintext", $"PowerShell parameter -{parameter.ParameterName} of {parameter.FunctionName} (this document)"),
+                document.Range(argument.Start, argument.End));
+        return null;
+    }
 
     [JsonRpcMethod("textDocument/signatureHelp", UseSingleObjectParameterDeserialization = true)]
     public Task<SignatureHelp?> GetSignatureHelp(DocumentPositionParams value, CancellationToken cancellationToken) =>
@@ -775,7 +812,8 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
 
         var source = mode.Endpoint is null ? "Isolated PowerShell" : "PowerShell session";
         var matches = reply.Choices.Select(item => new CompletionItem(item.Label, item.Kind, source, new(range, item.Text),
-                FilterText: string.Equals(item.Label, item.Text, StringComparison.OrdinalIgnoreCase) ? null : item.Text))
+                FilterText: string.Equals(item.Label, item.Text, StringComparison.OrdinalIgnoreCase) ? null : item.Text,
+                Documentation: item.Description))
             .Concat(local).DistinctBy(static item => item.TextEdit.NewText, StringComparer.OrdinalIgnoreCase).ToArray();
         return CompletionResult(matches, reply.Choices.Length == CompletionProtocol.MaximumChoices);
     }
@@ -802,7 +840,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
             var item = items[i];
             compact[i] = new(item.Label, item.Kind, item.Detail,
                 item.TextEdit.NewText == item.Label ? null : item.TextEdit.NewText,
-                snapshotId is null ? item.Data : item.Data! with { SnapshotId = null }, item.FilterText);
+                snapshotId is null ? item.Data : item.Data! with { SnapshotId = null }, item.FilterText, item.Documentation);
         }
         return new CompletionList<CompletionListItem>(incomplete,
             new(range, snapshotId is { } id ? new(id) : null), compact,

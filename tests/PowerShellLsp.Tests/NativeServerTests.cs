@@ -1559,6 +1559,30 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         }
     }
 
+    [Fact]
+    public async Task SessionDescriptionsAppearInHoverAndCompletion()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        var textDocument = new { uri = "untitled:Descriptions" };
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { textDocument.uri, version = 1, text = "$PSHOM\n$PSHOME", languageId = "powershell" } });
+        var hoverRequest = new { textDocument, position = new { line = 1, character = 3 } };
+        Assert.Equal(JsonValueKind.Null, (await server.RequestAsync("textDocument/hover", hoverRequest)).ValueKind);
+
+        await server.RequestAsync("powershell/setCompletionSession", new { isolated = true });
+        var completions = await server.RequestAsync("textDocument/completion",
+            new { textDocument, position = new { line = 0, character = 6 } });
+        var documentation = Assert.Single(completions.EnumerateArray(), item => item.GetProperty("label").GetString() == "PSHOME")
+            .GetProperty("documentation").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(documentation));
+
+        var hover = await server.RequestAsync("textDocument/hover", hoverRequest);
+        Assert.Equal($"PowerShell variable $PSHOME\n\n{documentation}", hover.GetProperty("contents").GetProperty("value").GetString());
+        Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(Range(1, 0, 1, 7)), hover.GetProperty("range")));
+        await server.ShutdownAsync();
+    }
+
     [Theory]
     [InlineData("$PowDocumentVariable = 42\n$PowDocumentV", "$PowDocumentV", "PowDocumentVariable", "$PowDocumentVariable", 6)]
     [InlineData("[string]$name = ''\n$name.", "", "Length", "Length", 10)]
@@ -1707,6 +1731,13 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         await pipe.WaitForConnectionAsync(deadline.Token);
         var request = await CompletionProtocol.ReceiveRequestAsync(pipe, deadline.Token);
         Assert.InRange(request.TimeoutMilliseconds, 1, 2000);
+
+        await CompletionProtocol.SendAsync(pipe, new CompletionReply(CompletionProtocol.Version, 0, 0, [],
+            CompletionStatus.Invoking, "parameter completion"), deadline.Token);
+        var invoking = await server.ReadAsync();
+        Assert.Equal("window/logMessage", invoking.GetProperty("method").GetString());
+        Assert.Equal("Invoking a command in the PowerShell session for parameter completion.",
+            invoking.GetProperty("params").GetProperty("message").GetString());
 
         if (progressSupported)
         {
