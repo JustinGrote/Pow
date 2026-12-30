@@ -676,7 +676,9 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
             return (snapshot, position, LocalHover(snapshot, result, position), snapshot.Obsolete.Token,
                 result.Diagnostics.Any(static diagnostic => diagnostic.Code == AnalysisProtocol.StaticParseDeferredCode));
         }, cancellationToken);
-        if (deferred || Volatile.Read(ref completionMode) is not { } mode || document.Text.Length > CompletionProtocol.MaximumTextLength ||
+        // A local declaration may differ from the session's command of the same name, so its hover stays as it is.
+        if (local is not null || deferred || Volatile.Read(ref completionMode) is not { } mode ||
+            document.Text.Length > CompletionProtocol.MaximumTextLength ||
             offset >= document.Text.Length || char.IsWhiteSpace(document.Text[offset]))
             return local;
 
@@ -698,10 +700,8 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
         if (reply is not { Status: CompletionStatus.Ok, Choices: [{ Description: { } description } choice] } ||
             reply.Start < 0 || reply.Start > offset || reply.Length < 0 || reply.Length > document.Text.Length - reply.Start ||
             !ReferenceEquals(mode, Volatile.Read(ref completionMode)))
-            return local;
+            return null;
 
-        if (local is not null)
-            return local with { Contents = new("plaintext", $"{local.Contents.Value}\n\n{description}") };
         var kind = choice.Kind == 6 ? "variable" : "command";
         return new(new("plaintext", $"PowerShell {kind} {choice.Label}\n\n{description}"),
             document.Range(reply.Start, reply.Start + reply.Length));

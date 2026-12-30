@@ -111,10 +111,12 @@ internal sealed partial class SessionCompletionCache
         int kind;
         if (ast.Find(node => node is VariableExpressionAst && Covers(node), true) is VariableExpressionAst variable)
         {
-            // A parameter in this buffer is a different variable from a global of the same name.
-            if (ast.Find(node => node is ParameterAst parameter && parameter.Name.VariablePath.UserPath.Equals(
-                    variable.VariablePath.UserPath, StringComparison.OrdinalIgnoreCase), true) is not null)
-                return none;
+            // A parameter of an enclosing scope is a different variable from a global of the same name.
+            bool Declares(IEnumerable<ParameterAst>? parameters) => parameters?.Any(parameter =>
+                parameter.Name.VariablePath.UserPath.Equals(variable.VariablePath.UserPath, StringComparison.OrdinalIgnoreCase)) == true;
+            for (var scope = variable.Parent; scope is not null; scope = scope.Parent)
+                if (Declares((scope as ScriptBlockAst)?.ParamBlock?.Parameters) || Declares((scope as FunctionDefinitionAst)?.Parameters))
+                    return none;
             (target, description, kind) = (variable, cache.VariableDescription(variable.VariablePath.UserPath), VariableKind);
         }
         else if (ast.Find(node => node is CommandAst { CommandElements: [StringConstantExpressionAst

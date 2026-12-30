@@ -42,8 +42,17 @@ using System.Management.Automation;
 using System.Management.Automation.Language;
 public class PowTestCompleter : IArgumentCompleter {
     public IEnumerable<CompletionResult> CompleteArgument(string command, string parameter, string word, CommandAst ast, IDictionary bound) {
-        yield return new CompletionResult(word + "-from-" + bound["Color"]);
+        yield return new CompletionResult(word + "-from-" + bound["Color"] + (bound.Contains("All") ? "-all" : ""));
     }
+}
+public class PowHungCompleter : IArgumentCompleter {
+    public IEnumerable<CompletionResult> CompleteArgument(string command, string parameter, string word, CommandAst ast, IDictionary bound) {
+        System.Threading.Thread.Sleep(30000);
+        return null;
+    }
+}
+public class PowBlockingAttribute : System.Attribute {
+    public PowBlockingAttribute() { System.Threading.Thread.Sleep(30000); }
 }
 public class PowTestGenerator : IValidateSetValuesGenerator {
     public string[] GetValidValues() { return new[] { "generated" }; }
@@ -63,8 +72,11 @@ function Get-PowArgument {
         [ValidateSet([PowTestGenerator])] $Generated,
         [ArgumentCompleter({ 'script' })] $Script,
         [ArgumentCompletions('unused')] $Registered,
-        [ArgumentCompleter([PowClassCompleter])] $Class)
+        [ArgumentCompleter([PowClassCompleter])] $Class,
+        [PowBlocking()] $Unrelated,
+        [switch] $All)
 }
+function Get-PowHung { param([ArgumentCompleter([PowHungCompleter])] $Value) }
 Set-Alias powarg Get-PowArgument
 Register-ArgumentCompleter -CommandName Get-PowArgument -ParameterName Registered -ScriptBlock { 'registered' }
 Register-ArgumentCompleter -Native -CommandName pownative -ScriptBlock { 'native' }
@@ -144,6 +156,7 @@ Start-TerminalSession
                     @{ Text = 'Get-PowArgument r'; Expected = 'red' }
                     @{ Text = 'powarg -Color red Mon'; Expected = 'Monday' }
                     @{ Text = 'powarg -Color red -Compiled x'; Expected = 'x-from-red' }
+                    @{ Text = 'powarg -All -Color red -Compiled x'; Expected = 'x-from-red-all' }
                     @{ Text = 'powarg -Text a'; Expected = 'alpha' }
                     @{ Text = 'powarg -Generated '; Expected = 'generated' }
                     @{ Text = 'powarg -ErrorAction Sil'; Expected = 'SilentlyContinue' }
@@ -160,9 +173,18 @@ Start-TerminalSession
                     @{ Text = 'powarg -Registered '; Purpose = 'argument completion (registered script completer)' }
                     @{ Text = 'pownative '; Purpose = 'native argument completion (registered script completer)' }
                     @{ Text = 'powarg -Color zzz'; Purpose = 'argument, path, or type completion' }
+                    @{ Text = 'powarg -Color $PowCachedValue -Compiled x'; Purpose = 'argument, path, or type completion' }
+                    @{ Text = 'function Get-PowArgument {}; Get-PowArgument -Color '; Purpose = 'argument, path, or type completion' }
                 )) {
                 (Complete $case.Text).Purpose | Should -Be $case.Purpose -Because $case.Text
             }
+            # A hung completer is attempted once, never also sent to the session, and does not stop the listener.
+            foreach ($attempt in 1..2) {
+                $hung = Complete 'Get-PowHung -Value '
+                $hung.Status | Should -Be ([PowerShellLsp.Worker.CompletionStatus]::Ok)
+                $hung.Choices | Should -BeNullOrEmpty
+            }
+            (Complete 'powarg -Day Mon').Choices.Text | Should -Be 'Monday'
             (Complete 'powsamp').Choices.Description | Should -Be 'A cached alias'
             function Hover([string] $Text, [int] $Offset) {
                 $pipe = Connect
@@ -176,6 +198,9 @@ Start-TerminalSession
             $hover.Start | Should -Be 14
             $hover.Length | Should -Be 22
             (Hover 'powsample' 2).Choices.Description | Should -Be 'A cached alias'
+            $shadowed = '$PowCachedValue; function Invoke-Example($PowCachedValue) { $PowCachedValue }'
+            (Hover $shadowed 2).Choices.Description | Should -Be 'A cached value'
+            (Hover $shadowed ($shadowed.Length - 4)).Choices | Should -BeNullOrEmpty
             (Hover 'param($PowCachedValue) $PowCachedValue' 25).Choices | Should -BeNullOrEmpty
             (Hover 'Get-PowUnknown' 2).Status | Should -Be ([PowerShellLsp.Worker.CompletionStatus]::Ok)
             (Complete 'Get-PowUnknown').Purpose | Should -BeLike 'command completion*'

@@ -1817,6 +1817,26 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         await server.ShutdownAsync();
     }
 
+    [Fact]
+    public async Task LocalDeclarationHoverDoesNotConsultTheSession()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        var textDocument = new { uri = Uri };
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text = "function Get-Example {}\nGet-Example", languageId = "powershell" } });
+        var pipeName = $"pow-{Guid.NewGuid():N}";
+        using var pipe = FakeTerminalSession(pipeName);
+        var connection = pipe.WaitForConnectionAsync();
+        await server.RequestAsync("powershell/setCompletionSession", new { pipeName, secret = Guid.NewGuid().ToString("N") });
+
+        var hover = await server.RequestAsync("textDocument/hover", new { textDocument, position = new { line = 1, character = 2 } });
+
+        Assert.Equal("PowerShell function Get-Example (this document)", hover.GetProperty("contents").GetProperty("value").GetString());
+        Assert.False(connection.IsCompleted);
+        await server.ShutdownAsync();
+    }
+
     // Buffered so a slow test reader cannot stall the client's request write past its completion deadline on Windows.
     private static NamedPipeServerStream FakeTerminalSession(string pipeName) =>
         new(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,

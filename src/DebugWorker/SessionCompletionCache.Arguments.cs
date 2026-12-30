@@ -13,9 +13,15 @@ internal sealed partial class SessionCompletionCache
 {
     private const int ValueKind = 12;
     private static readonly TimeSpan CompleterTimeout = TimeSpan.FromMilliseconds(500);
+    // Only the single pipe listener uses these.
+    private static readonly HashSet<string> slowAttempts = new(StringComparer.OrdinalIgnoreCase);
+    private static Task? outstanding;
+
+    // Create runs the attribute's constructor, which may be third-party code.
+    private sealed record Declared(Type? Type, Func<Attribute?> Create);
 
     private sealed record Parameter(string Name, Type Type, string[] Aliases, int[] Positions,
-        (Type? Type, Attribute? Instance)[] Attributes, bool IsCommon = false)
+        Declared[] Attributes, bool IsCommon = false)
     {
         public bool IsSwitch => Type == typeof(SwitchParameter);
     }
@@ -35,18 +41,28 @@ internal sealed partial class SessionCompletionCache
             info = commandTable.GetValueOrDefault(alias.Definition);
         if (info is not (CmdletInfo or FunctionInfo))
             return (null, nativeCompleters.Contains(typedName) ? "native argument completion (registered script completer)" : null);
+        // A function defined in the buffer replaces the session's command, and only PowerShell's completion reads it.
+        if (ast.Find(node => node is FunctionDefinitionAst definition && definition.Name[(definition.Name.LastIndexOf(':') + 1)..] is var defined &&
+                (defined.Equals(typedName, StringComparison.OrdinalIgnoreCase) ||
+                 defined.Equals(info.Name, StringComparison.OrdinalIgnoreCase)), true) is not null)
+            return default;
         if (Parameters(info) is not var (parameters, positionalByOrder))
             return default;
 
         var elements = command.CommandElements.Skip(1).ToArray();
         var named = new HashSet<Parameter>();
+        // Values stay unevaluated until a completer needs them.
+        var bound = new Hashtable(StringComparer.OrdinalIgnoreCase);
         foreach (var element in elements.OfType<CommandParameterAst>())
             if (Find(parameters, element.ParameterName) is { } found)
+            {
                 named.Add(found);
+                if (found.IsSwitch && element.Argument is null)
+                    bound[found.Name] = SwitchParameter.Present;
+            }
             else
                 return default;
 
-        var bound = new Hashtable(StringComparer.OrdinalIgnoreCase);
         Parameter? awaiting = null, target = null;
         Ast? word = null;
         int positional = 0, end = command.CommandElements[0].Extent.EndOffset;
@@ -65,7 +81,7 @@ internal sealed partial class SessionCompletionCache
                     if (atCursor)
                         (target, word) = (parameter, argument);
                     else
-                        bound[parameter.Name] = Constant(argument);
+                        bound[parameter.Name] = argument;
                 }
                 else if (name.Extent.Text.EndsWith(':') || !parameter.IsSwitch && !atCursor)
                     awaiting = parameter;
@@ -81,7 +97,7 @@ internal sealed partial class SessionCompletionCache
                 if (atCursor)
                     (target, word) = (parameter, element);
                 else if (parameter is not null)
-                    bound[parameter.Name] = Constant(element);
+                    bound[parameter.Name] = element;
                 else
                     return default;
             }
@@ -105,62 +121,86 @@ internal sealed partial class SessionCompletionCache
         var elementType = target.Type.GetElementType() ?? target.Type;
         var type = Nullable.GetUnderlyingType(elementType) ?? elementType;
         var validateSet = target.Attributes.FirstOrDefault(static attribute => attribute.Type == typeof(ValidateSetAttribute));
-        if (validateSet.Type is not null || type.IsEnum)
+        var key = $"{info.Name}:{target.Name}";
+        // Running the session's completion now could run the same code twice at once.
+        var pending = (new CompletionReply(CompletionProtocol.Version, 0, 0, []), (string?)null);
+        if (validateSet is not null || type.IsEnum)
         {
-            var values = validateSet.Type is null ? Enum.GetNames(type) :
-                validateSet.Instance is ValidateSetAttribute set ? Run(() => set.ValidValues.ToArray()) : null;
+            string[]? values;
+            if (validateSet is null)
+                values = Enum.GetNames(type);
+            else
+            {
+                (values, var running) = Run(key, () => (validateSet.Create() as ValidateSetAttribute)?.ValidValues.ToArray());
+                if (running)
+                    return pending;
+            }
             return (values is null ? null : Reply(start, stop, values
                 .Where(value => value.Length is > 0 and <= 1024 && value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                 .Select(static value => new CompletionChoice(Quote(value), value, ValueKind))), null);
         }
 
-        if (scriptCompleters.Any(key => IsCompleterFor(key, info.Name, typedName, target.Name)))
+        if (scriptCompleters.Any(completerKey => IsCompleterFor(completerKey, info.Name, typedName, target.Name)))
             return (null, "argument completion (registered script completer)");
 
         // A completer attribute that could not be built, or that holds a script block, needs the session.
         var completer = target.Attributes.FirstOrDefault(static attribute =>
             attribute.Type is null || attribute.Type.IsAssignableTo(typeof(ArgumentCompleterAttribute)));
-        var completions = target.Attributes.Select(static attribute => attribute.Instance)
-            .OfType<ArgumentCompletionsAttribute>().FirstOrDefault();
-        Func<IEnumerable<CompletionResult>?>? complete = null;
-        if (completer.Instance is ArgumentCompleterAttribute source)
-            complete = () => (source is IArgumentCompleterFactory factory ? factory.Create() :
-                    source.Type is { Assembly.IsDynamic: false } completerType
-                        ? Activator.CreateInstance(completerType) as IArgumentCompleter : null)
-                ?.CompleteArgument(info.Name, target.Name, prefix, command, bound)?.ToArray();
-        else if (completer == default && completions is not null)
-            complete = () => completions.CompleteArgument(info.Name, target.Name, prefix, command, bound).ToArray();
+        var completions = target.Attributes.FirstOrDefault(static attribute =>
+            attribute.Type == typeof(ArgumentCompletionsAttribute));
+        if (completer is null && completions is null)
+            return default;
 
-        var results = complete is null ? null : Run(complete);
-        return (results is null ? null : Reply(start, stop, results
+        // A value that is not constant is unknown to the completer, which leaves the request to PowerShell.
+        try
+        {
+            foreach (var name in bound.Keys.Cast<string>().ToArray())
+                if (bound[name] is Ast value)
+                    bound[name] = value.SafeGetValue();
+        }
+        catch (InvalidOperationException)
+        {
+            return default;
+        }
+
+        var (results, busy) = Run(key, () =>
+        {
+            if (completer is null)
+                return (completions!.Create() as ArgumentCompletionsAttribute)?
+                    .CompleteArgument(info.Name, target.Name, prefix, command, bound).ToArray();
+            if (completer.Create() is not ArgumentCompleterAttribute source)
+                return null;
+            var instance = source is IArgumentCompleterFactory factory ? factory.Create() :
+                source.Type is { Assembly.IsDynamic: false } completerType
+                    ? Activator.CreateInstance(completerType) as IArgumentCompleter : null;
+            return instance?.CompleteArgument(info.Name, target.Name, prefix, command, bound)?.ToArray();
+        });
+        return busy ? pending : (results is null ? null : Reply(start, stop, results
             .Where(static item => item?.CompletionText.Length is > 0 and <= 2048 && item.ListItemText.Length <= 2048)
             .Select(static item => new CompletionChoice(item.CompletionText, item.ListItemText, ValueKind))), null);
     }
 
-    // Completers are arbitrary .NET code: one that is slow or expects a runspace must not break the listener.
-    private static T? Run<T>(Func<T?> code) where T : class
+    // Completers are arbitrary .NET code that cannot be stopped, so at most one attempt is in flight. Running is true
+    // while one is; a null result otherwise means PowerShell has to answer, as it does for code once found to be slow.
+    private static (T? Result, bool Running) Run<T>(string key, Func<T?> code) where T : class
     {
+        if (outstanding is { IsCompleted: false })
+            return (null, true);
+        if (slowAttempts.Contains(key))
+            return (null, false);
+        var task = Task.Run(code);
         try
         {
-            var task = Task.Run(code);
-            return task.Wait(CompleterTimeout) ? task.Result : null;
+            if (task.Wait(CompleterTimeout))
+                return (task.Result, false);
         }
         catch (AggregateException)
         {
-            return null;
+            return (null, false);
         }
-    }
-
-    private static object? Constant(Ast ast)
-    {
-        try
-        {
-            return ast.SafeGetValue();
-        }
-        catch (InvalidOperationException)
-        {
-            return null;
-        }
+        outstanding = task;
+        slowAttempts.Add(key);
+        return (null, true);
     }
 
     private static string Quote(string value) =>
@@ -219,12 +259,20 @@ internal sealed partial class SessionCompletionCache
             var block = function?.Body.ParamBlock ?? (ast as ScriptBlockAst)?.ParamBlock;
             foreach (var parameter in function?.Parameters ?? block?.Parameters ?? Enumerable.Empty<ParameterAst>())
             {
-                var attributes = parameter.Attributes.OfType<AttributeAst>().Select(Build).ToArray();
+                var attributes = parameter.Attributes.OfType<AttributeAst>().Select(static attribute =>
+                {
+                    var type = AttributeType(attribute);
+                    return new Declared(type, () => type is null ? null : Build(attribute, type));
+                }).ToArray();
+                // Only PowerShell's own sealed attributes are constructed to read the metadata.
+                var metadata = attributes.Where(static a => a.Type == typeof(ParameterAttribute) || a.Type == typeof(AliasAttribute))
+                    .Select(static a => a.Create()).ToArray();
                 parameters.Add(new(parameter.Name.VariablePath.UserPath, parameter.StaticType,
-                    attributes.Select(static a => a.Instance).OfType<AliasAttribute>().SelectMany(static a => a.AliasNames).ToArray(),
-                    Positions(attributes.Select(static a => a.Instance)), attributes));
+                    metadata.OfType<AliasAttribute>().SelectMany(static a => a.AliasNames).ToArray(),
+                    Positions(metadata), attributes));
             }
-            var binding = block?.Attributes.Select(Build).Select(static a => a.Instance).OfType<CmdletBindingAttribute>().FirstOrDefault();
+            var binding = block?.Attributes.Where(static a => AttributeType(a) == typeof(CmdletBindingAttribute))
+                .Select(static a => Build(a, typeof(CmdletBindingAttribute))).OfType<CmdletBindingAttribute>().FirstOrDefault();
             advanced = binding is not null || parameters.Any(static p => p.Attributes.Any(static a => a.Type == typeof(ParameterAttribute)));
             byOrder = binding is not { PositionalBinding: false } && parameters.All(static p => p.Positions.Length == 0);
         }
@@ -240,12 +288,15 @@ internal sealed partial class SessionCompletionCache
             var memberType = member switch { PropertyInfo p => p.PropertyType, FieldInfo f => f.FieldType, _ => null };
             if (memberType is null)
                 continue;
-            var attributes = member.GetCustomAttributes(true).Cast<Attribute>().ToArray();
-            var aliases = attributes.OfType<AliasAttribute>().SelectMany(static a => a.AliasNames).ToArray();
+            // Attribute types are read without constructing them; only the ones named below are instantiated.
+            var attributes = CustomAttributeData.GetCustomAttributes(member).Select(data => new Declared(data.AttributeType,
+                () => member.GetCustomAttributes(data.AttributeType, true).FirstOrDefault() as Attribute)).ToArray();
+            var metadata = member.GetCustomAttributes(typeof(ParameterAttribute), true)
+                .Concat(member.GetCustomAttributes(typeof(AliasAttribute), true)).Cast<Attribute>().ToArray();
+            var aliases = metadata.OfType<AliasAttribute>().SelectMany(static a => a.AliasNames).ToArray();
             // Common parameters carry no [Parameter] attribute and are never positional.
-            if (attributes.OfType<ParameterAttribute>().Any() || type == typeof(CommonParameters))
-                yield return new(member.Name, memberType, aliases, Positions(attributes),
-                    attributes.Select(static a => ((Type?)a.GetType(), (Attribute?)a)).ToArray(),
+            if (metadata.OfType<ParameterAttribute>().Any() || type == typeof(CommonParameters))
+                yield return new(member.Name, memberType, aliases, Positions(metadata), attributes,
                     type == typeof(CommonParameters));
         }
     }
@@ -253,12 +304,12 @@ internal sealed partial class SessionCompletionCache
     private static int[] Positions(IEnumerable<Attribute?> attributes) => attributes.OfType<ParameterAttribute>()
         .Select(static a => a.Position).Where(static position => position >= 0).Distinct().ToArray();
 
+    private static Type? AttributeType(AttributeAst ast) =>
+        ast.TypeName.GetReflectionAttributeType() is { Assembly.IsDynamic: false } type ? type : null;
+
     // Builds an attribute from constant and type arguments only, so no script code runs.
-    private static (Type? Type, Attribute? Instance) Build(AttributeAst ast)
+    private static Attribute? Build(AttributeAst ast, Type type)
     {
-        var type = ast.TypeName.GetReflectionAttributeType();
-        if (type is null || type.Assembly.IsDynamic)
-            return (null, null);
         try
         {
             object Value(ExpressionAst expression) => expression switch
@@ -272,18 +323,18 @@ internal sealed partial class SessionCompletionCache
                 .Select(c => (c.Constructor, Arguments: Arguments(c.Parameters, arguments)))
                 .FirstOrDefault(static c => c.Arguments is not null);
             if (constructor.Constructor?.Invoke(constructor.Arguments) is not Attribute instance)
-                return (type, null);
+                return null;
             foreach (var argument in ast.NamedArguments)
                 if (type.GetProperty(argument.ArgumentName,
                         BindingFlags.Instance | BindingFlags.Public | BindingFlags.IgnoreCase) is { CanWrite: true } property)
                     property.SetValue(instance, argument.ExpressionOmitted ? true :
                         LanguagePrimitives.ConvertTo(Value(argument.Argument), property.PropertyType));
-            return (type, instance);
+            return instance;
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or InvalidCastException or
             TargetInvocationException or MethodAccessException)
         {
-            return (type, null);
+            return null;
         }
     }
 
