@@ -43,7 +43,7 @@ try {
     $runtime = (New-Item -ItemType Directory -Path (Join-Path $staging.FullName 'server')).FullName
     Copy-Item -LiteralPath (Join-Path $server $nativeHost), (Join-Path $server 'ThirdPartyNotices.txt'), (Join-Path $server 'module') -Destination $runtime -Recurse
     Copy-Item -Path (Join-Path $server '*tree-sitter*') -Destination $runtime
-    Copy-Item -LiteralPath (Join-Path $extension 'package.json'), (Join-Path $extension 'README.md') -Destination $staging.FullName
+    Copy-Item -LiteralPath (Join-Path $extension 'package.json'), (Join-Path $extension 'README.md'), (Join-Path $extension 'snippets') -Destination $staging.FullName -Recurse
 
     Push-Location -LiteralPath $staging.FullName
     try {

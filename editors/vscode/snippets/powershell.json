@@ -1,0 +1,234 @@
+{
+  "Advanced function": {
+    "prefix": ["function-advanced", "cmdlet"],
+    "description": "Advanced function with CmdletBinding, a parameter block, and begin, process, and end blocks",
+    "body": [
+      "function ${1:Verb-Noun} {",
+      "\t[CmdletBinding()]",
+      "\tparam(",
+      "\t\t[Parameter(Mandatory, ValueFromPipeline)]",
+      "\t\t[${2:string}] \\$${3:InputObject}",
+      "\t)",
+      "",
+      "\tbegin {",
+      "\t\t${4}",
+      "\t}",
+      "",
+      "\tprocess {",
+      "\t\t${0:${TM_SELECTED_TEXT}}",
+      "\t}",
+      "",
+      "\tend {",
+      "\t}",
+      "}"
+    ]
+  },
+  "Parameter block": {
+    "prefix": "param-block",
+    "description": "Parameter block with CmdletBinding",
+    "body": [
+      "[CmdletBinding()]",
+      "param(",
+      "\t[${1:string}] \\$${2:Name}${0}",
+      ")"
+    ]
+  },
+  "Parameter": {
+    "prefix": "parameter",
+    "description": "Mandatory pipeline parameter that rejects null or empty values",
+    "body": [
+      "[Parameter(Mandatory, ValueFromPipeline${1:, Position = 0})]",
+      "[ValidateNotNullOrEmpty()]",
+      "[${2:string}] \\$${3:Name}${0}"
+    ]
+  },
+  "Class": {
+    "prefix": "class",
+    "description": "Class with a property, a constructor, and a method",
+    "body": [
+      "class ${1:ClassName} {",
+      "\t[${2:string}] \\$${3:Name}",
+      "",
+      "\t$1([${2:string}] \\$${3/(.*)/${1:/downcase}/}) {",
+      "\t\t\\$this.$3 = \\$${3/(.*)/${1:/downcase}/}",
+      "\t}",
+      "",
+      "\t[${4:string}] ${5:ToString}() {",
+      "\t\treturn ${0:\\$this.$3}",
+      "\t}",
+      "}"
+    ]
+  },
+  "Enum": {
+    "prefix": "enum",
+    "description": "Enumeration",
+    "body": [
+      "enum ${1:EnumName} {",
+      "\t${2:First}",
+      "\t${3:Second}${0}",
+      "}"
+    ]
+  },
+  "Try catch finally": {
+    "prefix": ["try-catch-finally", "trycf"],
+    "description": "try block with catch and finally blocks; wraps the selection",
+    "body": [
+      "try {",
+      "\t${1:${TM_SELECTED_TEXT}}",
+      "}",
+      "catch ${2:[System.Exception]} {",
+      "\t${3:Write-Error -ErrorRecord \\$_}",
+      "}",
+      "finally {",
+      "\t${0}",
+      "}"
+    ]
+  },
+  "Switch": {
+    "prefix": "switch",
+    "description": "switch statement with a default clause",
+    "body": [
+      "switch (${1:\\$value}) {",
+      "\t${2:'first'} { ${3} }",
+      "\tdefault { ${0} }",
+      "}"
+    ]
+  },
+  "Foreach loop": {
+    "prefix": "foreach",
+    "description": "foreach loop over a collection",
+    "body": [
+      "foreach (\\$${1:item} in ${2:\\$collection}) {",
+      "\t${0:${TM_SELECTED_TEXT}}",
+      "}"
+    ]
+  },
+  "ForEach-Object": {
+    "prefix": ["foreach-object", "ForEach-Object"],
+    "description": "Pipe objects to ForEach-Object",
+    "body": [
+      "${1:\\$collection} | ForEach-Object {",
+      "\t${0:\\$_}",
+      "}"
+    ]
+  },
+  "Splatting": {
+    "prefix": "splat",
+    "description": "Hashtable of parameters splatted to a command",
+    "body": [
+      "\\$${1:params} = @{",
+      "\t${2:Path} = ${3:'.'}",
+      "}",
+      "${4:Get-ChildItem} @$1${0}"
+    ]
+  },
+  "Region": {
+    "prefix": "region",
+    "description": "Foldable #region block; wraps the selection",
+    "body": [
+      "#region ${1:Name}",
+      "${0:${TM_SELECTED_TEXT}}",
+      "#endregion $1"
+    ]
+  },
+  "Here-string": {
+    "prefix": ["here-string", "herestring"],
+    "description": "Expandable here-string",
+    "body": [
+      "@\"",
+      "${0:${TM_SELECTED_TEXT}}",
+      "\"@"
+    ]
+  },
+  "Literal here-string": {
+    "prefix": ["here-string-literal", "herestring-literal"],
+    "description": "Literal here-string that does not expand variables",
+    "body": [
+      "@'",
+      "${0:${TM_SELECTED_TEXT}}",
+      "'@"
+    ]
+  },
+  "PSCustomObject": {
+    "prefix": ["pscustomobject", "PSCustomObject"],
+    "description": "Ordered object created from a hashtable literal",
+    "body": [
+      "[PSCustomObject]@{",
+      "\t${1:Name} = ${2:'value'}${0}",
+      "}"
+    ]
+  },
+  "Pester Describe": {
+    "prefix": ["describe", "pester-describe"],
+    "description": "Pester Describe block with BeforeAll and an It test",
+    "body": [
+      "Describe '${1:Subject}' {",
+      "\tBeforeAll {",
+      "\t\t${2:. \\$PSCommandPath.Replace('.Tests.ps1', '.ps1')}",
+      "\t}",
+      "",
+      "\tIt '${3:does something}' {",
+      "\t\t${0:\\$true | Should -BeTrue}",
+      "\t}",
+      "}"
+    ]
+  },
+  "Pester It": {
+    "prefix": ["it", "pester-it"],
+    "description": "Pester It test",
+    "body": [
+      "It '${1:does something}' {",
+      "\t${0:\\$true | Should -BeTrue}",
+      "}"
+    ]
+  },
+  "Module manifest": {
+    "prefix": ["manifest", "module-manifest"],
+    "description": "Module manifest skeleton for a .psd1 file",
+    "body": [
+      "@{",
+      "\tRootModule = '${1:${TM_FILENAME_BASE}.psm1}'",
+      "\tModuleVersion = '${2:0.1.0}'",
+      "\tGUID = '${UUID}'",
+      "\tAuthor = '${3:Author}'",
+      "\tDescription = '${4:Describe the module.}'",
+      "\tPowerShellVersion = '${5:7.4}'",
+      "\tFunctionsToExport = @(${6})",
+      "\tCmdletsToExport = @()",
+      "\tVariablesToExport = @()",
+      "\tAliasesToExport = @()",
+      "\tPrivateData = @{",
+      "\t\tPSData = @{",
+      "\t\t\tTags = @(${0})",
+      "\t\t}",
+      "\t}",
+      "}"
+    ]
+  },
+  "ShouldProcess function": {
+    "prefix": ["function-shouldprocess", "shouldprocess"],
+    "description": "Function that supports -WhatIf and -Confirm through ShouldProcess",
+    "body": [
+      "function ${1:Set-Item} {",
+      "\t[CmdletBinding(SupportsShouldProcess${2:, ConfirmImpact = 'Medium'})]",
+      "\tparam(",
+      "\t\t[Parameter(Mandatory, ValueFromPipeline)]",
+      "\t\t[${3:string}] \\$${4:Name}",
+      "\t)",
+      "",
+      "\tprocess {",
+      "\t\tif (\\$PSCmdlet.ShouldProcess(\\$$4, '${5:Update}')) {",
+      "\t\t\t${0}",
+      "\t\t}",
+      "\t}",
+      "}"
+    ]
+  },
+  "Using namespace": {
+    "prefix": "using-namespace",
+    "description": "using namespace statement",
+    "body": [
+      "using namespace ${1:System.Collections.Generic}$0"
+    ]
+  }
+}

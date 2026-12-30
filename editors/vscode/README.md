@@ -46,6 +46,8 @@ Use **Quick Fix** on a Specter diagnostic to apply a correction when the rule pr
 
 On the declaration name of a unique script-level function, choose **Refactor → Add comment-based help**. Fill in the synopsis and description, pressing **Tab** to move between the fields. The refactoring also offers a link to the PowerShell comment-based help guide. The action is not offered when existing comments or the declaration's placement make the edit uncertain.
 
+Type a snippet prefix such as `function-advanced`, `param-block`, `parameter`, `class`, `enum`, `trycf`, `switch`, `foreach`, `foreach-object`, `splat`, `region`, `here-string`, `pscustomobject`, `describe`, `it`, `manifest`, `shouldprocess`, or `using-namespace`, or run **Snippets: Insert Snippet**. Region, try, here-string, `foreach`, and advanced function snippets wrap the selected text. Snippets work in Restricted Mode and do not need the language server.
+
 With inline suggestions enabled, type a unique prefix of a function defined in the current script at a command position. Accept the inline text with **Tab**. These suggestions use the current buffer, not the live PowerShell session.
 
 ## Live completion
