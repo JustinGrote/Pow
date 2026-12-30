@@ -28,7 +28,7 @@ jobs:
         uses: actions/checkout@v5
       - name: ⚙️ Setup development environment
         uses: ./.github/actions/setup-development
-      - name: 👷 Native Host and Module
+      - name: 👷 Build Native Host and Module
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           dotnet publish src/PowerShellLsp -c Release -o artifacts/server '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
@@ -48,7 +48,7 @@ jobs:
             Run = @{ Path = './tests/PowerShellLsp.Module.Tests.ps1'; Exit = $true }
             TestResult = @{ Enabled = $true; OutputFormat = 'NUnit3'; OutputPath = './artifacts/test-results/pester.xml' }
           }
-      - name: 📦 Package VS Code extension and build documentation
+      - name: 📦 Package VS Code extension
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           & ./scripts/Build-VSCodeExtension.ps1

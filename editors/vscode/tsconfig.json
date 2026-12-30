@@ -6,5 +6,5 @@
     "noEmit": true,
     "types": ["node", "vscode", "mocha"]
   },
-  "include": ["src", "test", "vite.config.mts"]
+  "include": ["src", "test"]
 }

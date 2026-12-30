@@ -9,8 +9,7 @@ runs:
           ~/.nuget/packages
           ~/.bun/install/cache
           ~/.local/share/powershell/Modules
-          ~/Documents/PowerShell/Modules/Pester/6.3.0
-        key: ${{ runner.os }}-development-${{ hashFiles('**/*.csproj', '**/*.props', '**/*.targets', '**/package.json', 'bun.lock', 'global.json') }}
+        key: ${{ runner.os }}-development-${{ hashFiles('**/package.json', 'bun.lock', 'modules.requires.psd1', 'Directory.Packages.props') }}
         restore-keys: |
           ${{ runner.os }}-development-
     - uses: actions/setup-dotnet@v5
@@ -26,4 +25,12 @@ runs:
         github-token: ${{ github.token }}
     - name: Install development dependencies
       shell: pwsh
-      run: ./scripts/Install-DevelopmentDependencies.ps1
+      run: |
+        iwr bit.ly/modulefast | iex
+        Install-ModuleFast -Path modules.requires.psd1 -Verbose
+    - name: ⚡ Bun Restore
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: bun install --frozen-lockfile --ignore-scripts
+    - name: ⚡ Dotnet Restore
+      run: dotnet restore

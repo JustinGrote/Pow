@@ -130,7 +130,9 @@
     ]
   },
   "scripts": {
-    "build": "bun --bun tsc --noEmit && bun --bun vite build && bun --bun vite build --mode test",
+    "clean": "bun -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true })\"",
+    "lint": "bun lint && bun check",
+    "build": "bun lint && bun build src/extension.ts --outdir=dist --target=node --format=cjs --external=vscode --external=node:* --conditions=node,module,production --entry-naming=[name].cjs --minify && bun build test/acceptance.ts test/restricted.ts test/workspaceDiagnostics.ts --outdir=dist/test --target=node --format=cjs --external=vscode --external=node:* --conditions=node,module,production --entry-naming=[name].cjs --sourcemap=linked",
     "test:acceptance": "bun --bun vscode-test"
   },
   "dependencies": {
@@ -143,7 +145,6 @@
     "@vscode/test-cli": "0.0.16",
     "@vscode/test-electron": "4.0.0",
     "@vscode/vsce": "4.1.1",
-    "typescript": "6.0.3",
-    "vite": "8.4.6"
+    "typescript": "6.0.3"
   }
 }
