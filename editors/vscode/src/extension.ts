@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { commands, debug, DebugAdapterExecutable, extensions, Position, RelativePattern, Uri, window, workspace, WorkspaceEdit, type ExtensionContext, type FileSystemWatcher, type Terminal } from "vscode";
+import { commands, debug, DebugAdapterExecutable, extensions, Position, RelativePattern, Uri, window, workspace, WorkspaceEdit, type ExtensionContext, type FileSystemWatcher, type Terminal, type TextEditor } from "vscode";
 import type { LanguageClient } from "vscode-languageclient/node";
 import { matchesOpenDocumentVersions } from "./fileRename.js";
 import { registerPowerShellRuntime } from "./powerShellRuntime.js";
@@ -111,20 +111,37 @@ export async function activate(context: ExtensionContext): Promise<void> {
     });
     return session = { terminal, pipeName, secret, debugPipe, editorPipe, editorTokenHash };
   }
-  context.subscriptions.push(commands.registerCommand("pow.openSession", async () => {
+  async function openSession(preserveFocus: boolean): Promise<{ terminal: Terminal | undefined; created: boolean }> {
     if (!workspace.isTrusted) {
       throw new Error("Trust this workspace before opening a PowerShell shared terminal.");
     }
     await restarting;
     const created = !session;
     const { terminal } = session ?? createSession();
-    terminal.show();
+    terminal.show(preserveFocus);
     if (created && connection?.client.isRunning()) {
       await publishSession().catch(reportSessionError);
     } else {
       await start();
     }
-    return session?.terminal;
+    return { terminal: session?.terminal, created };
+  }
+  context.subscriptions.push(commands.registerCommand("pow.openSession", async () => (await openSession(false)).terminal));
+  context.subscriptions.push(commands.registerCommand("pow.runSelection", async () => {
+    const editor = window.activeTextEditor;
+    if (editor?.document.languageId !== "powershell") return;
+    const text = selectedCode(editor);
+    if (!text.trim()) return;
+    let opened: Awaited<ReturnType<typeof openSession>>;
+    try {
+      opened = await openSession(true);
+    } catch (error) {
+      void window.showErrorMessage(error instanceof Error ? error.message : String(error));
+      return;
+    }
+    const { terminal, created } = opened;
+    if (!terminal) return;
+    await runInTerminal(terminal, text, created);
   }));
   context.subscriptions.push(window.onDidCloseTerminal(terminal => {
     if (session?.terminal === terminal) {
@@ -359,6 +376,40 @@ function updateSession(): void {
 
 function reportSessionError(): void {
   void window.showErrorMessage("Pow could not update the terminal session.");
+}
+
+// Joins the non-empty selections in document order, or uses the cursor's line when nothing is selected.
+function selectedCode(editor: TextEditor): string {
+  const selections = editor.selections.filter(selection => !selection.isEmpty)
+    .sort((a, b) => a.start.compareTo(b.start));
+  if (selections.length === 0) return editor.document.lineAt(editor.selection.active.line).text;
+  return selections.map(selection => editor.document.getText(selection)).join("\n");
+}
+
+const shellIntegrationTimeoutMs = 3_000;
+
+async function runInTerminal(terminal: Terminal, text: string, created: boolean): Promise<void> {
+  const code = text.replace(/\r\n?/g, "\n").replace(/\s+$/, "");
+  // A new terminal may still be starting; wait briefly in case it reports shell integration.
+  const shellIntegration = terminal.shellIntegration ?? (created ? await new Promise<Terminal["shellIntegration"]>(resolve => {
+    const timer = setTimeout(() => { subscription.dispose(); resolve(undefined); }, shellIntegrationTimeoutMs);
+    const subscription = window.onDidChangeTerminalShellIntegration(event => {
+      if (event.terminal !== terminal) return;
+      clearTimeout(timer);
+      subscription.dispose();
+      resolve(event.shellIntegration);
+    });
+  }) : undefined);
+  if (shellIntegration) {
+    shellIntegration.executeCommand(code);
+  } else if (!code.includes("\n")) {
+    terminal.sendText(code, true);
+  } else {
+    // Without shell integration, each sent line would run as soon as it parses, so run the
+    // whole selection as one dot-sourced script block in the prompt's scope instead.
+    const encoded = Buffer.from(code, "utf8").toString("base64");
+    terminal.sendText(`. ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}'))))`, true);
+  }
 }
 
 function serverPath(context: ExtensionContext): string {
