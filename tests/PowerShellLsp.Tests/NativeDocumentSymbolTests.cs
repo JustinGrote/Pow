@@ -284,6 +284,59 @@ public sealed partial class NativeServerTests
         await server.ShutdownAsync();
     }
 
+    [Fact]
+    public async Task DeeplyNestedDataKeysStayVisibleInTheOutline()
+    {
+        await using var server = new NativeServer();
+        await InitializeOutlineAsync(server, true);
+        const string uri = "untitled:DeepManifest.psd1";
+        var names = Enumerable.Range(0, 40).Select(i => $"Key{i}").ToArray();
+        string text = "@{" + string.Concat(names.Select(name => $"{name}=@{{")) + new string('}', names.Length + 1);
+        await server.SendAsync("textDocument/didOpen", null, new { textDocument = new { uri, version = 1, text } });
+        var symbols = await server.RequestAsync("textDocument/documentSymbol", new { textDocument = new { uri } });
+
+        var pending = new Stack<JsonElement>(symbols.EnumerateArray().Reverse());
+        var actual = new List<string?>();
+        while (pending.TryPop(out var symbol))
+        {
+            actual.Add(symbol.GetProperty("name").GetString());
+            if (symbol.TryGetProperty("children", out var children))
+                foreach (var child in children.EnumerateArray().Reverse())
+                    pending.Push(child);
+        }
+        Assert.Equal(names, actual);
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task NamedRegionsEndingInsideADeclarationAreNotListed()
+    {
+        await using var server = new NativeServer();
+        await InitializeOutlineAsync(server, true);
+        const string uri = "untitled:CrossingRegions";
+        const string text = """
+            #region Before
+            function Outer {
+            #endregion
+            }
+            #region Around
+            function Inner {}
+            #endregion
+            """;
+        await server.SendAsync("textDocument/didOpen", null, new { textDocument = new { uri, version = 1, text } });
+        var symbols = await server.RequestAsync("textDocument/documentSymbol", new { textDocument = new { uri } });
+
+        Assert.Collection(symbols.EnumerateArray(),
+            symbol => CheckSymbol(symbol, "Outer", 12, Range(1, 0, 3, 1), Range(1, 9, 1, 14)),
+            around =>
+            {
+                CheckSymbol(around, "Around", 3, Range(4, 0, 6, 10), Range(4, 0, 4, 14));
+                CheckSymbol(Assert.Single(around.GetProperty("children").EnumerateArray()), "Inner", 12,
+                    Range(5, 0, 5, 17), Range(5, 9, 5, 14));
+            });
+        await server.ShutdownAsync();
+    }
+
     private static async Task InitializeOutlineAsync(NativeServer server, bool? hierarchy, string encoding = "utf-16")
     {
         object textDocument = hierarchy.HasValue

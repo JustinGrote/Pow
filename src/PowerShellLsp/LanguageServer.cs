@@ -424,13 +424,11 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
                 _ => throw new InvalidDataException("Invalid PowerShell outline symbol kind."),
             }, document.Range(symbol.Start, symbol.End), document.Range(symbol.NameStart, symbol.NameEnd))));
 
-        int declarations = symbols.Count;
+        var crossings = new DeclarationCrossings(symbols);
         foreach (var region in CommentRegions(document, result.Highlights))
         {
             // Unnamed regions only fold; a region crossing a declaration boundary cannot nest cleanly.
-            if (region.Label is null || symbols.Take(declarations).Any(symbol =>
-                    symbol.Start < region.Start && region.Start < symbol.End && symbol.End < region.End ||
-                    region.Start < symbol.Start && symbol.Start < region.End && region.End < symbol.End))
+            if (region.Label is null || crossings.Crosses(region.Start, region.End))
                 continue;
             symbols.Add(new(region.Start, region.End, new(region.Label, 3,
                 document.Range(region.Start, region.End), document.Range(region.Start, region.MarkerEnd))));
@@ -485,6 +483,77 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
     {
         public bool Contains(OutlineEntry other) =>
             Start <= other.Start && other.End <= End && (Start < other.Start || other.End < End);
+    }
+
+    /// <summary>
+    /// Answers whether a range partially overlaps any declaration in logarithmic time, using declarations sorted
+    /// by start and by end with sparse tables for the extreme opposite boundary in each sorted span.
+    /// </summary>
+    private sealed class DeclarationCrossings
+    {
+        private readonly int[] starts, ends;
+        private readonly int[][] maxEndByStart, minStartByEnd;
+
+        public DeclarationCrossings(List<OutlineEntry> declarations)
+        {
+            var byStart = declarations.OrderBy(static entry => entry.Start).ToArray();
+            var byEnd = declarations.OrderBy(static entry => entry.End).ToArray();
+            starts = byStart.Select(static entry => entry.Start).ToArray();
+            ends = byEnd.Select(static entry => entry.End).ToArray();
+            maxEndByStart = SparseTable(byStart.Select(static entry => entry.End).ToArray(), Math.Max);
+            minStartByEnd = SparseTable(byEnd.Select(static entry => entry.Start).ToArray(), Math.Min);
+        }
+
+        public bool Crosses(int start, int end)
+        {
+            // A declaration starting inside the range but ending after it.
+            int first = UpperBound(starts, start), last = LowerBound(starts, end);
+            if (first < last && Query(maxEndByStart, first, last, Math.Max) > end)
+                return true;
+            // A declaration ending inside the range but starting before it.
+            first = UpperBound(ends, start);
+            last = LowerBound(ends, end);
+            return first < last && Query(minStartByEnd, first, last, Math.Min) < start;
+        }
+
+        private static int[][] SparseTable(int[] values, Func<int, int, int> combine)
+        {
+            var levels = new List<int[]> { values };
+            for (int width = 1; width * 2 <= values.Length; width *= 2)
+            {
+                var previous = levels[^1];
+                var level = new int[values.Length - width * 2 + 1];
+                for (int i = 0; i < level.Length; i++)
+                    level[i] = combine(previous[i], previous[i + width]);
+                levels.Add(level);
+            }
+            return [.. levels];
+        }
+
+        private static int Query(int[][] table, int first, int last, Func<int, int, int> combine)
+        {
+            int level = System.Numerics.BitOperations.Log2((uint)(last - first));
+            return combine(table[level][first], table[level][last - (1 << level)]);
+        }
+
+        private static int LowerBound(int[] sorted, int target) => Bound(sorted, value => value < target);
+
+        private static int UpperBound(int[] sorted, int target) => Bound(sorted, value => value <= target);
+
+        // First index whose value fails the predicate, which must hold for a prefix of the sorted values.
+        private static int Bound(int[] sorted, Func<int, bool> before)
+        {
+            int low = 0, high = sorted.Length;
+            while (low < high)
+            {
+                int middle = low + (high - low) / 2;
+                if (before(sorted[middle]))
+                    low = middle + 1;
+                else
+                    high = middle;
+            }
+            return low;
+        }
     }
 
     [JsonRpcMethod("workspace/didChangeWorkspaceFolders", UseSingleObjectParameterDeserialization = true)]
