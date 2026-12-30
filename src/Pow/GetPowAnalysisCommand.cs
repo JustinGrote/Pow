@@ -33,14 +33,13 @@ public sealed class GetPowAnalysisCommand : PSCmdlet
             return new(AnalysisProtocol.Version, [deferred], [], [], [], [], [], true, null, null, null, null);
 
         if (symbolsOnly)
-            return new(AnalysisProtocol.Version, [], StaticPowerShellSymbols.GetFunctions(ast!),
-                [], [], [], [], false, GetTypeAnalysis(ast!, tokens, text, definitionsOnly: true), null, null, null);
+            return new(AnalysisProtocol.Version, [], StaticPowerShellSymbols.GetFunctions(ast!, tokens),
+                [], [], [], [], false, GetTypeAnalysis(ast!, tokens, text, definitionsOnly: true), null, null, null,
+                CommandCalls: StaticPowerShellSymbols.GetCommandCalls(ast!));
 
         var functionAsts = ast!.FindAll(static node => node is FunctionDefinitionAst, true)
             .Cast<FunctionDefinitionAst>().ToArray();
-        var functions = functionAsts.Select(function => includeOutline
-                ? StaticPowerShellSymbols.GetOutlineFunction(function, tokens)
-                : new FunctionSymbol(function.Extent.StartOffset, function.Extent.EndOffset, function.Name))
+        var functions = functionAsts.Select(function => StaticPowerShellSymbols.GetOutlineFunction(function, tokens))
             .ToArray();
         var diagnostics = errors.Select(error => new ParseDiagnostic(
             error.Extent.StartOffset, error.Extent.EndOffset, error.ErrorId, error.Message)).ToArray();
@@ -92,7 +91,8 @@ public sealed class GetPowAnalysisCommand : PSCmdlet
             hasDynamicInvocation, GetTypeAnalysis(ast, tokens, text, includeOutline: includeOutline),
             externalCalls?.ToArray(), functionCalls, parameterVariableUses,
             includeOutline ? StaticPowerShellSymbols.GetOutlineSymbols(ast) : null,
-            errors.Length == 0 ? StaticPowerShellVariables.Analyze(ast, text) : null);
+            errors.Length == 0 ? StaticPowerShellVariables.Analyze(ast, text) : null,
+            CommandCalls: StaticPowerShellSymbols.GetCommandCalls(ast));
     }
 
     private static HighlightKind? GetTokenHighlightKind(Token token)

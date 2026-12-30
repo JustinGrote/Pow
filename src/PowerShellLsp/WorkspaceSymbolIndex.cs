@@ -7,6 +7,7 @@ internal sealed class WorkspaceSymbolIndex(PowerShellWorker worker, PositionEnco
     private const int MaxFileBytes = 256 * 1024;
     private const int MaxIndexBytes = 8 * 1024 * 1024;
     private const int MaxSymbolsPerFile = 256;
+    private const int MaxCallsPerFile = 1024;
     internal const int MaxResults = 256;
     internal static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -27,31 +28,11 @@ internal sealed class WorkspaceSymbolIndex(PowerShellWorker worker, PositionEnco
         await gate.WaitAsync(cancellationToken);
         try
         {
-            var files = await Task.Run(() => Collect(roots, excluded, cancellationToken), cancellationToken);
-            lock (cache)
-                foreach (var previous in cache.Keys.Where(path => !files.ContainsKey(path)).ToArray())
-                    cache.Remove(previous);
-
             var matches = new List<SymbolInformation>();
-            foreach (var (path, file) in files)
+            foreach (var (path, file) in await CollectAsync(roots, excluded, cancellationToken))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var fingerprint = new Fingerprint(file.Length, file.LastWriteTimeUtc);
-                IndexEntry? item;
-                lock (cache)
-                    cache.TryGetValue(path, out item);
-                if (item is null || item.Fingerprint != fingerprint)
-                {
-                    if (await IndexAsync(file, fingerprint, cancellationToken) is not { } entry)
-                        continue;
-                    item = entry;
-                    lock (cache)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        cache[path] = item;
-                    }
-                }
-
+                if (await GetEntryAsync(path, file, cancellationToken) is not { } item)
+                    continue;
                 matches.AddRange(item.Symbols.Where(symbol => Matches(symbol.Name, query)).Take(limit - matches.Count));
                 if (matches.Count == limit)
                     break;
@@ -62,6 +43,54 @@ internal sealed class WorkspaceSymbolIndex(PowerShellWorker worker, PositionEnco
         {
             gate.Release();
         }
+    }
+
+    /// <summary>Indexes every eligible file under the roots within the scan limits.</summary>
+    internal async Task<WorkspaceFile[]> GetFilesAsync(string[] roots, HashSet<string> excluded,
+        CancellationToken cancellationToken)
+    {
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            var files = new List<WorkspaceFile>();
+            foreach (var (path, file) in await CollectAsync(roots, excluded, cancellationToken))
+                if (await GetEntryAsync(path, file, cancellationToken) is { } item)
+                    files.Add(item.File);
+            return files.ToArray();
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task<Dictionary<string, FileInfo>> CollectAsync(string[] roots, HashSet<string> excluded,
+        CancellationToken cancellationToken)
+    {
+        var files = await Task.Run(() => Collect(roots, excluded, cancellationToken), cancellationToken);
+        lock (cache)
+            foreach (var previous in cache.Keys.Where(path => !files.ContainsKey(path)).ToArray())
+                cache.Remove(previous);
+        return files;
+    }
+
+    private async Task<IndexEntry?> GetEntryAsync(string path, FileInfo file, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var fingerprint = new Fingerprint(file.Length, file.LastWriteTimeUtc);
+        IndexEntry? item;
+        lock (cache)
+            cache.TryGetValue(path, out item);
+        if (item is not null && item.Fingerprint == fingerprint)
+            return item;
+        if (await IndexAsync(file, fingerprint, cancellationToken) is not { } entry)
+            return null;
+        lock (cache)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            cache[path] = entry;
+        }
+        return entry;
     }
 
     private async Task<IndexEntry?> IndexAsync(FileInfo file, Fingerprint fingerprint, CancellationToken cancellationToken)
@@ -77,7 +106,8 @@ internal sealed class WorkspaceSymbolIndex(PowerShellWorker worker, PositionEnco
 
         var snapshot = new TextSnapshot(0, text, positionEncoding);
         var uri = new Uri(file.FullName).AbsoluteUri;
-        return new(fingerprint, GetSymbols(uri, snapshot, result).Take(MaxSymbolsPerFile).ToArray());
+        return new(fingerprint, GetSymbols(uri, snapshot, result).Take(MaxSymbolsPerFile).ToArray(),
+            WorkspaceFile.Create(uri, null, snapshot, result, MaxCallsPerFile));
     }
 
     internal static async Task<string?> ReadScriptAsync(FileInfo file, Fingerprint fingerprint, CancellationToken cancellationToken)
@@ -196,5 +226,37 @@ internal sealed class WorkspaceSymbolIndex(PowerShellWorker worker, PositionEnco
     internal static int TypeKind(TypeSymbol type) => type.IsEnum ? 10 : 5;
 
     internal readonly record struct Fingerprint(long Length, DateTime WriteTimeUtc);
-    private sealed record IndexEntry(Fingerprint Fingerprint, SymbolInformation[] Symbols);
+    private sealed record IndexEntry(Fingerprint Fingerprint, SymbolInformation[] Symbols, WorkspaceFile File);
+}
+
+/// <summary>A name and its source range in a workspace file, used for cross-file navigation.</summary>
+internal sealed record WorkspaceName(string Name, int Start, LspRange Range);
+
+/// <summary>Function declarations and plain command calls of an open buffer or indexed disk file.</summary>
+internal sealed record WorkspaceFile(string Uri, int? Version, WorkspaceName[] Functions, WorkspaceName[] Calls)
+{
+    internal bool Declares(string name) =>
+        Array.Exists(Functions, function => StringComparer.OrdinalIgnoreCase.Equals(function.Name, name));
+
+    internal static WorkspaceFile Create(string uri, int? version, TextSnapshot snapshot, AnalysisResponse result,
+        int maxCalls = AnalysisProtocol.MaximumCommandCalls)
+    {
+        if (result.Diagnostics.Any(static diagnostic => diagnostic.Code == AnalysisProtocol.StaticParseDeferredCode))
+            return new(uri, version, [], []);
+        var functions = result.Functions.Where(static function => !function.IsMember).Select(function =>
+        {
+            int start = function.NameStart ?? function.Start;
+            return new WorkspaceName(Unscope(function.Name), start, snapshot.Range(start, function.NameEnd ?? function.End));
+        }).ToArray();
+        var calls = (result.CommandCalls ?? []).Take(maxCalls)
+            .Select(call => new WorkspaceName(call.Name, call.Start, snapshot.Range(call.Start, call.End))).ToArray();
+        return new(uri, version, functions, calls);
+    }
+
+    internal static string Unscope(string name)
+    {
+        int colon = name.IndexOf(':');
+        return colon >= 0 && name[..colon].ToLowerInvariant() is "global" or "local" or "private" or "script"
+            ? name[(colon + 1)..] : name;
+    }
 }

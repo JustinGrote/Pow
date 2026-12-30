@@ -31,7 +31,10 @@ local function run()
   assert(not lenses.err and #lenses.result == 1, vim.inspect(lenses))
   local preferences = client.capabilities.general and client.capabilities.general.positionEncodings
   assert(client.offset_encoding == (preferences and preferences[1] or 'utf-16'), client.offset_encoding)
-  local jump = assert(client:request_sync('workspace/executeCommand', lenses.result[1].command, 10000, buf))
+  assert(lenses.result[1].command == nil, vim.inspect(lenses))
+  local resolved = assert(client:request_sync('codeLens/resolve', lenses.result[1], 10000, buf))
+  assert(not resolved.err and resolved.result.command.title == '1 reference', vim.inspect(resolved))
+  local jump = assert(client:request_sync('workspace/executeCommand', resolved.result.command, 10000, buf))
   assert(not jump.err and vim.deep_equal(vim.api.nvim_win_get_cursor(0), { 3, #"'é😀'; " }), vim.inspect(jump))
 end
 

@@ -504,6 +504,24 @@ Duplicate
         $call.NamedArguments.Name | Should -BeExactly 'Name'
     }
 
+    It 'lists bare command calls and function name extents for workspace navigation' {
+        $script = @'
+function global:Get-Shared {}
+Get-Shared -Name x
+& 'Get-Shared'
+SomeModule\Get-Shared
+.\Get-Shared.ps1
+function Outer { get-shared }
+'@
+        foreach ($analysis in (Get-PowAnalysis -Text $script), (Get-PowAnalysis -Text $script -SymbolsOnly)) {
+            $analysis.CommandCalls.Name -join ',' | Should -BeExactly 'Get-Shared,get-shared'
+            $call = $analysis.CommandCalls[0]
+            $script.Substring($call.Start, $call.End - $call.Start) | Should -BeExactly 'Get-Shared'
+            $function = $analysis.Functions[0]
+            $script.Substring($function.NameStart, $function.NameEnd - $function.NameStart) | Should -BeExactly 'global:Get-Shared'
+        }
+    }
+
     It 'links explicit file dependencies but not dynamic or working-directory-relative calls' {
         $script = @'
 . "$PSScriptRoot/space name.ps1"

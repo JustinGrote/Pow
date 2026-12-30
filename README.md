@@ -1,6 +1,6 @@
 # PowerShell LSP
 
-An early PowerShell 7.4+ language server with a C# Native AOT host and a lazily started PowerShell module. It supports incremental synchronization, pull diagnostics with push fallback, function outlines, folding, semantic highlighting, document-local function navigation, and standalone script debugging. In trusted VS Code workspaces, an extension-owned terminal also supports live completion and debugger attach.
+An early PowerShell 7.4+ language server with a C# Native AOT host and a lazily started PowerShell module. It supports incremental synchronization, pull diagnostics with push fallback, function outlines, folding, semantic highlighting, function navigation and reference counts across workspace files, and standalone script debugging. In trusted VS Code workspaces, an extension-owned terminal also supports live completion and debugger attach.
 
 ## Build and test
 

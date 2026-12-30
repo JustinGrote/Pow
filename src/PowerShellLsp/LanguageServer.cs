@@ -40,6 +40,8 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
     private int foldingRangeLimit = int.MaxValue;
     private bool canShowDocuments;
     private bool codeLenses;
+    private bool referenceLenses;
+    private bool showReferencesCommand;
     private bool inlineCompletions;
     private bool inlineValues;
     private bool completionEditRangeDefault;
@@ -70,6 +72,11 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
         canShowDocuments = value.Capabilities.Window?.ShowDocument?.Support == true;
         codeLenses = value.Capabilities.TextDocument?.CodeLens is not null && canShowDocuments;
         InitializeTerminalEditor(value.Capabilities);
+        referenceLenses = codeLenses &&
+            value.Capabilities.TextDocument?.CodeLens?.ResolveSupport?.Properties?.Contains("command", StringComparer.Ordinal) == true;
+        showReferencesCommand = referenceLenses && value.InitializationOptions.ValueKind == JsonValueKind.Object &&
+            value.InitializationOptions.TryGetProperty("showReferencesCommand", out var references) &&
+            references.ValueKind == JsonValueKind.True;
         bool versionedEdits = value.Capabilities.Workspace?.WorkspaceEdit?.DocumentChanges == true;
         var codeActionOptions = InitializeCodeActions(value.Capabilities, versionedEdits);
         string[] commands = (codeLenses, commentHelpDocumentation) switch
@@ -123,7 +130,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
             new(new(Enum.GetValues<HighlightKind>().Where(kind => semanticLabels || kind != HighlightKind.Label)
                     .Select(static kind => kind.ToString().ToLowerInvariant()).ToArray(), []),
                 Range: true, Full: new(Delta: true)),
-            DefinitionProvider: true, ReferencesProvider: true, DocumentHighlightProvider: true, HoverProvider: true,
+            DefinitionProvider: NavigationOptions(advertiseProgress), ReferencesProvider: NavigationOptions(advertiseProgress), DocumentHighlightProvider: true, HoverProvider: true,
             SelectionRangeProvider: true, CompletionProvider: new(completionDocumentationResolve, [".", "$", ":", "-", "[", "/", "\\"]),
             CodeActionProvider: codeActionOptions, DocumentLinkProvider: new(),
             SignatureHelpProvider: new(), WorkspaceSymbolProvider: advertiseProgress
@@ -134,12 +141,16 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
             DocumentOnTypeFormattingProvider: onTypeFormatting ? new(FormattingTriggerCharacter) : null,
             TypeDefinitionProvider: true, ImplementationProvider: true, TypeHierarchyProvider: true, InlayHintProvider: true,
             DeclarationProvider: true, CallHierarchyProvider: true,
-            CodeLensProvider: codeLenses ? new() : null,
+            CodeLensProvider: codeLenses ? new(referenceLenses) : null,
             ExecuteCommandProvider: commands.Length > 0 ? new(commands) : null,
             InlineCompletionProvider: inlineCompletions ? true : null,
             InlineValueProvider: inlineValues ? true : null),
             new("Pow"));
     }
+
+    private static JsonElement NavigationOptions(bool workDoneProgress) => workDoneProgress
+        ? JsonSerializer.SerializeToElement(new WorkDoneProgressOptions(true), LspJson.Default.WorkDoneProgressOptions)
+        : JsonSerializer.SerializeToElement(true, LspJson.Default.Boolean);
 
     [JsonRpcMethod("initialized", UseSingleObjectParameterDeserialization = true)]
     public void Initialized(InitializedParams _) { }
@@ -722,6 +733,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
 
     private void InvalidateWorkspace()
     {
+        workspaceModel = null;
         if (obsoleteWorkspace is not { } obsolete)
             return;
         obsoleteWorkspace = null;

@@ -34,6 +34,8 @@ Hover over a full named argument such as `-Name` to see the local function and p
 
 Use **Find All References** on `$Name` in the parameter declaration or on `-Name` at a call site. References and editor highlights show the declaration and matching exact named arguments in the current buffer, including unsaved edits. They do not include variable reads inside the function body, aliases, abbreviations, or calls the server cannot resolve statically.
 
+**Go to Definition** on a call to a function that the current file doesn't declare opens its declaration in another open buffer or workspace PowerShell file. If several files declare that name, VS Code lists them all. **Find All References** on a function also lists calls in other workspace files, and each function shows an **N references** CodeLens that opens the references peek. Matching is by name only and doesn't check imports, so files that declare their own function with the same name are excluded. Unsaved buffers take precedence over files on disk.
+
 Use **Go to Symbol in Workspace** and start typing a function, class, or enum name to find declarations across open documents and local workspace PowerShell files. Unsaved buffers take precedence. The index is built on demand without executing scripts.
 
 On a PowerShell class name or an explicit type reference such as `[Child]`, use **Go to Implementation** to find its direct subclasses in the same buffer. **Find References** and document highlighting find explicit uses of local classes and enums. These features do not search for imported or .NET types.

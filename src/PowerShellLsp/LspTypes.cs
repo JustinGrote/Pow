@@ -28,7 +28,7 @@ internal sealed record CodeActionLiteralSupport;
 internal sealed record RenameClientCapabilities(bool PrepareSupport);
 internal sealed record FoldingRangeClientCapabilities(uint? RangeLimit, FoldingRangeProperties? FoldingRange);
 internal sealed record FoldingRangeProperties(bool CollapsedText);
-internal sealed record CodeLensClientCapabilities;
+internal sealed record CodeLensClientCapabilities(CompletionResolveSupport? ResolveSupport);
 internal sealed record InlineCompletionClientCapabilities;
 internal sealed record InlineValueClientCapabilities;
 internal sealed record OnTypeFormattingClientCapabilities;
@@ -51,7 +51,7 @@ internal sealed record ServerCapabilities(
     string PositionEncoding, int TextDocumentSync, bool FoldingRangeProvider, bool DocumentSymbolProvider,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DiagnosticOptions? DiagnosticProvider,
     SemanticTokenOptions SemanticTokensProvider,
-    bool DefinitionProvider, bool ReferencesProvider, bool DocumentHighlightProvider, bool HoverProvider,
+    JsonElement DefinitionProvider, JsonElement ReferencesProvider, bool DocumentHighlightProvider, bool HoverProvider,
     bool SelectionRangeProvider, CompletionOptions CompletionProvider,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CodeActionOptions? CodeActionProvider,
     DocumentLinkOptions DocumentLinkProvider, SignatureHelpOptions SignatureHelpProvider,
@@ -83,6 +83,7 @@ internal sealed record ConfigurationParams(JsonElement Settings);
 internal sealed record FileEvent(string Uri);
 internal sealed record WorkspaceSymbolParams(string Query, JsonElement WorkDoneToken);
 internal sealed record WorkspaceSymbolOptions(bool WorkDoneProgress);
+internal sealed record WorkDoneProgressOptions(bool WorkDoneProgress);
 internal sealed record WorkDoneProgressValue(string Kind,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Title = null);
 internal sealed record ServerInfo(string Name);
@@ -95,8 +96,9 @@ internal sealed record DidOpenParams(TextDocumentItem TextDocument);
 internal sealed record DidCloseParams(TextDocumentIdentifier TextDocument);
 internal sealed record DidChangeParams(VersionedTextDocument TextDocument, TextDocumentChange[] ContentChanges);
 internal sealed record DocumentParams(TextDocumentIdentifier TextDocument);
-internal sealed record DocumentPositionParams(TextDocumentIdentifier TextDocument, Position Position);
-internal sealed record ReferenceParams(TextDocumentIdentifier TextDocument, Position Position, ReferenceContext Context);
+internal sealed record DocumentPositionParams(TextDocumentIdentifier TextDocument, Position Position, JsonElement WorkDoneToken = default);
+internal sealed record ReferenceParams(TextDocumentIdentifier TextDocument, Position Position, ReferenceContext Context,
+    JsonElement WorkDoneToken = default);
 internal sealed record ReferenceContext(bool IncludeDeclaration);
 internal sealed record RenameOptions(bool PrepareProvider);
 internal sealed record PrepareRenameResult(LspRange Range, string Placeholder);
@@ -181,11 +183,15 @@ internal sealed record IncomingCall(HierarchyItem From, LspRange[] FromRanges);
 internal sealed record OutgoingCall(HierarchyItem To, LspRange[] FromRanges);
 internal sealed record CodeLensOptions(bool ResolveProvider = false);
 internal sealed record ExecuteCommandOptions(string[] Commands);
-internal sealed record CodeLens(LspRange Range, LspCommand Command);
+internal sealed record CodeLens(LspRange Range,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LspCommand? Command,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CallLensTarget? Data = null);
 internal sealed record LspCommand(string Title, string Command,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CallLensTarget[]? Arguments = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement[]? Arguments = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Tooltip = null);
 internal sealed record CallLensTarget(string Uri, int Version, string Name, int Start);
+/// <summary>The argument of the client-side <c>pow.showReferences</c> lens command.</summary>
+internal sealed record ReferencesLensArgument(string Uri, Position Position, Location[] Locations);
 internal sealed record ExecuteCommandParams(string Command, CallLensTarget[]? Arguments);
 internal sealed record ShowDocumentResult(bool Success);
 internal sealed record InlayHintParams(TextDocumentIdentifier TextDocument, LspRange Range);
@@ -306,7 +312,11 @@ internal sealed record SnippetString(string Value)
 [JsonSerializable(typeof(HierarchyItem[]))]
 [JsonSerializable(typeof(IncomingCall[]))]
 [JsonSerializable(typeof(OutgoingCall[]))]
+[JsonSerializable(typeof(CodeLens))]
 [JsonSerializable(typeof(CodeLens[]))]
+[JsonSerializable(typeof(CallLensTarget))]
+[JsonSerializable(typeof(ReferencesLensArgument))]
+[JsonSerializable(typeof(WorkDoneProgressOptions))]
 [JsonSerializable(typeof(ExecuteCommandParams))]
 [JsonSerializable(typeof(ShowDocumentResult))]
 [JsonSerializable(typeof(InlayHintParams))]
