@@ -131,10 +131,13 @@ public sealed partial class NativeServerTests
         Assert.Equal(JsonValueKind.Null, (await Navigate("definition", 3, End(3, "$NÄMÄ"))).ValueKind);
         Assert.Equal(JsonValueKind.Null, (await Navigate("declaration", 3, Start(3, "$NÄMÄ"))).ValueKind);
         Assert.Equal(JsonValueKind.Null, (await Navigate("hover", 3, Start(3, "$NÄMÄ"))).ValueKind);
-        Assert.Equal(JsonValueKind.Null, (await server.RequestAsync("textDocument/references", new
+        var references = await server.RequestAsync("textDocument/references", new
         {
             textDocument, position = new { line = 3, character = Start(3, "$NÄMÄ") }, context = new { includeDeclaration = true },
-        })).ValueKind);
+        });
+        Assert.Equal(2, references.GetArrayLength());
+        CheckLocation(references[0], uri, blockSpan);
+        CheckLocation(references[1], uri, Span(3, "$NÄMÄ"));
 
         await server.SendAsync("textDocument/didChange", null, new
         {

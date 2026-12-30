@@ -8,8 +8,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Specter.Api/Specter.Api.csproj" />
-    <PackageReference Include="System.Management.Automation" Version="7.4.22" PrivateAssets="all" ExcludeAssets="runtime" />
-    <PackageReference Include="Pluralize.NET" Version="1.0.2" />
+    <PackageReference Include="System.Management.Automation" PrivateAssets="all" ExcludeAssets="runtime" />
+    <PackageReference Include="Pluralize.NET" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Update="Rules/Strings.resx">
