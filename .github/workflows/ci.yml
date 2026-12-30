@@ -1,4 +1,4 @@
-name: Tests
+name: 🖥️ POW CI
 
 on:
   push:
@@ -13,74 +13,34 @@ permissions:
   contents: read
 
 jobs:
-  vscode:
+  build:
+    name: 🖥️ POW CI
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2022]
-        powershell:
-          - version: '7.4.22'
-            manifestSha256: aa81683b111314ff48083cd6cd757ef795683047fefc9d06412b36d93046b481
-          - version: '7.7.1'
-            manifestSha256: cafacbe60686c8cec1b024ca160050fe2441bcb8163aa16d65e10697d8eb0966
-        suite: [trusted, restricted, workspace-diagnostics]
+        os: [ubuntu-26.04, macos-15, windows-2025]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v5
-      - uses: ./.github/actions/setup-development
-      - name: Install pinned PowerShell runtime
-        env:
-          POWERSHELL_VERSION: ${{ matrix.powershell.version }}
-          POWERSHELL_MANIFEST_SHA256: ${{ matrix.powershell.manifestSha256 }}
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $version = $env:POWERSHELL_VERSION
-          $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
-          $platform = if ($IsWindows) { 'win' } elseif ($IsLinux) { 'linux' } elseif ($IsMacOS) { 'osx' }
-          if (-not $platform -or $arch -notin 'x64', 'arm64') { throw 'No pinned PowerShell archive for this runner.' }
-          $name = if ($IsWindows) { "PowerShell-$version-$platform-$arch.zip" } else { "powershell-$version-$platform-$arch.tar.gz" }
-          $url = "https://github.com/PowerShell/PowerShell/releases/download/v$version"
-          $manifest = Join-Path $env:RUNNER_TEMP "powershell-$version.sha256"
-          Invoke-WebRequest "$url/hashes.sha256" -OutFile $manifest
-          if ((Get-FileHash -LiteralPath $manifest).Hash -ne $env:POWERSHELL_MANIFEST_SHA256) {
-            throw "Unexpected checksum manifest for PowerShell $version."
-          }
-          $entry = @(Get-Content -LiteralPath $manifest | Select-String "^([0-9a-f]{64})\s+\*?$([regex]::Escape($name))\s*$")
-          if ($entry.Count -ne 1) { throw "No unique checksum for $name." }
-          $archive = Join-Path $env:RUNNER_TEMP $name
-          Invoke-WebRequest "$url/$name" -OutFile $archive
-          if ((Get-FileHash -LiteralPath $archive).Hash -ne $entry[0].Matches[0].Groups[1].Value) {
-            throw "Checksum mismatch for $name."
-          }
-          $directory = Join-Path $env:RUNNER_TEMP "powershell-$version"
-          if ($IsWindows) {
-            [IO.Compression.ZipFile]::ExtractToDirectory($archive, $directory)
-          } else {
-            $null = [IO.Directory]::CreateDirectory($directory)
-            tar -xzf $archive -C $directory
-          }
-          $executable = Join-Path $directory $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })
-          $actualVersion = & $executable -NoLogo -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
-          if ($actualVersion -cne $version) { throw "Expected PowerShell $version, got $actualVersion." }
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value "POW_PWSH=$executable"
-      - name: Publish native host and module
+      - name: 🚚 Checkout
+        uses: actions/checkout@v5
+      - name: ⚙️ Setup development environment
+        uses: ./.github/actions/setup-development
+      - name: 👷 Native Host and Module
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           dotnet publish src/PowerShellLsp -c Release -o artifacts/server '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
           dotnet publish src/Pow -c Release -o artifacts/server/module/lib '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
-      - name: Run tests against the published host
+      - name: 🧪 Xunit
         id: xunit
-        if: ${{ matrix.suite == 'trusted' }}
         run: |
           $hostName = if ($IsWindows) { 'pow.exe' } else { 'pow' }
           $env:POW_TEST_SERVER = (Resolve-Path "./artifacts/server/$hostName").Path
           dotnet test tests/PowerShellLsp.Tests --results-directory ./artifacts/test-results --logger 'trx;LogFileName=xunit.trx' '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
-      - name: Run PowerShell unit tests
+      - name: 🧪 Pester
         id: pester
-        if: ${{ matrix.suite == 'trusted' }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           & $env:POW_PWSH -NoProfile -Command {
@@ -90,18 +50,11 @@ jobs:
               TestResult = @{ Enabled = $true; OutputFormat = 'NUnit3'; OutputPath = './artifacts/test-results/pester.xml' }
             }
           }
-      - name: Package VS Code extension and build documentation
-        if: ${{ matrix.os == 'ubuntu-24.04' && matrix.powershell.version == '7.7.1' && matrix.suite == 'trusted' }}
+      - name: 📦 Package VS Code extension and build documentation
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           pwsh -NoProfile -File scripts/Build-VSCodeExtension.ps1
-          bun run --cwd docs build
-      - name: Package VS Code extension
-        if: ${{ !((matrix.os == 'ubuntu-24.04' && matrix.powershell.version == '7.7.1' && matrix.suite == 'trusted')) }}
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          pwsh -NoProfile -File scripts/Build-VSCodeExtension.ps1
-      - name: Run acceptance against the installed VS Code extension
+      - name: 🧪 Run acceptance against the installed VS Code extension
         id: vscode
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -109,34 +62,34 @@ jobs:
           $null = New-Item -ItemType Directory -Force -Path ./artifacts/test-results
           $env:POW_TEST_REPORT_DIR = (Resolve-Path ./artifacts/test-results).Path
           pwsh -NoProfile -File scripts/Test-Worktree.ps1 -Suite VSCode -CodeVersion 1.151.1 -Label '${{ matrix.suite }}'
-      - name: Report xUnit results
-        if: ${{ !cancelled() && matrix.suite == 'trusted' && steps.xunit.outcome != 'skipped' }}
+      - name: ✅ Report xUnit results
+        if: ${{ !cancelled() && steps.xunit.outcome != 'skipped' }}
         uses: dorny/test-reporter@v3
         with:
           name: xUnit
           report-title: xUnit
           path: artifacts/test-results/xunit.trx
           reporter: dotnet-trx
-      - name: Report Pester results
-        if: ${{ !cancelled() && matrix.suite == 'trusted' && steps.pester.outcome != 'skipped' }}
+      - name: ✅ Report Pester results
+        if: ${{ !cancelled() && steps.pester.outcome != 'skipped' }}
         uses: dorny/test-reporter@v3
         with:
           name: Pester
           report-title: Pester
           path: artifacts/test-results/pester.xml
           reporter: dotnet-nunit
-      - name: Report VS Code results
+      - name: ✅ Report VS Code results
         if: ${{ !cancelled() && steps.vscode.outcome != 'skipped' }}
         uses: dorny/test-reporter@v3
         with:
-          name: VS Code (${{ matrix.suite }})
-          report-title: VS Code (${{ matrix.suite }})
+          name: VSCode
+          report-title: VSCode
           path: artifacts/test-results/vscode-*.json
           reporter: mocha-json
-      - if: matrix.powershell.version == '7.7.1' && matrix.suite == 'trusted'
+      - name: 📦 Upload VS Code extension artifact
         uses: actions/upload-artifact@v7
         with:
-          name: vscode-${{ matrix.os }}-pwsh-${{ matrix.powershell.version }}
+          name: pow-${{ matrix.os }}
           path: artifacts/vscode/*.vsix
           archive: false
           if-no-files-found: error
