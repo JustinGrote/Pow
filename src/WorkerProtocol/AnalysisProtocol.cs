@@ -26,7 +26,7 @@ public sealed partial record AnalysisResponse(
     int Version, ParseDiagnostic[] Diagnostics, FunctionSymbol[] Functions, Fold[] Folds, Highlight[] Highlights,
     FunctionOccurrence[] Occurrences, FileLink[] Links, bool HasDynamicInvocation, TypeAnalysis? TypeInfo,
     CommandReference[]? ExternalCalls, FunctionCall[]? FunctionCalls, ParameterVariableUse[]? ParameterVariableUses,
-    OutlineSymbol[]? Outline = null);
+    OutlineSymbol[]? Outline = null, VariableAnalysis? Variables = null);
 
 public sealed record ParseDiagnostic(int Start, int End, string Code, string Message);
 public sealed record FunctionSymbol(int Start, int End, string Name, int? NameStart = null, int? NameEnd = null,
@@ -51,6 +51,18 @@ public sealed record TypeReference(int Start, int End, string Name);
 /// <summary>An outline-only symbol: a script-scope variable assignment or a data-file hashtable key.</summary>
 public sealed record OutlineSymbol(int Start, int End, int NameStart, int NameEnd, string Name, OutlineSymbolKind Kind);
 
+/// <summary>
+/// Scope-resolved variable occurrences sorted by start offset. Each occurrence names a binding; a binding's
+/// <see cref="VariableBinding.Declaration"/> indexes its first write. <see cref="DynamicNames"/> lists names the
+/// document may access dynamically, such as Set-Variable arguments, so rename treats them as taken.
+/// </summary>
+public sealed record VariableAnalysis(VariableBinding[] Bindings, VariableOccurrence[] Occurrences, string[]? DynamicNames = null);
+public sealed record VariableBinding(string Name, int Declaration, bool Renameable, bool Parameter = false);
+/// <summary>An occurrence spans the whole reference; the name span is the identifier a rename replaces.</summary>
+public readonly record struct VariableOccurrence(int Start, int End, int NameStart, int NameEnd, int Binding,
+    VariableOccurrenceKind Kind);
+
+public enum VariableOccurrenceKind { Read, Write, Argument }
 public enum TypeMemberKind { Method, Property, Constructor, EnumMember }
 public enum OutlineSymbolKind { Variable, DataKey }
 
@@ -69,12 +81,14 @@ public enum HighlightKind
 
 public static class AnalysisProtocol
 {
-    public const int Version = 24;
+    public const int Version = 25;
     public const string StaticParseDeferredCode = "PowerShellLspStaticParseDeferred";
     public const int MaximumTextLength = 1_000_000;
     public const int MaximumFormatEdits = 4096;
     public const int MaximumParameterVariableUses = 4096;
     public const int MaximumOutlineSymbols = 4096;
+    public const int MaximumVariableOccurrences = 16384;
+    public const int MaximumDynamicVariableNames = 1024;
     private const int MaximumFrameLength = 8 * 1024 * 1024;
     private static readonly MessagePackSerializer Serializer = new();
 
@@ -97,11 +111,67 @@ public static class AnalysisProtocol
             response.Outline is { Length: > MaximumOutlineSymbols } ||
             response.Outline?.Any(static symbol => symbol is null || string.IsNullOrEmpty(symbol.Name) ||
                 !Enum.IsDefined(symbol.Kind) || symbol.Start < 0 || symbol.Start > symbol.NameStart || symbol.NameStart > symbol.NameEnd ||
-                symbol.NameEnd > symbol.End) == true)
+                symbol.NameEnd > symbol.End) == true ||
+            response.Variables is { } variables && !IsValid(variables))
             throw new InvalidDataException("Invalid PowerShell analysis response.");
 
         return response;
     }
+
+    private static bool IsValid(VariableAnalysis variables)
+    {
+        if (variables is not { Bindings: { Length: <= MaximumVariableOccurrences } bindings,
+                Occurrences: { Length: <= MaximumVariableOccurrences } occurrences } ||
+            variables.DynamicNames is { Length: > MaximumDynamicVariableNames } ||
+            variables.DynamicNames?.Any(static name => string.IsNullOrEmpty(name)) == true)
+            return false;
+
+        int previousEnd = 0;
+        foreach (var occurrence in occurrences)
+        {
+            if (occurrence.Start < previousEnd || occurrence.Start > occurrence.NameStart ||
+                occurrence.NameStart >= occurrence.NameEnd || occurrence.NameEnd > occurrence.End ||
+                (uint)occurrence.Binding >= (uint)bindings.Length || !Enum.IsDefined(occurrence.Kind))
+                return false;
+            previousEnd = occurrence.End;
+        }
+        for (int index = 0; index < bindings.Length; index++)
+        {
+            if (bindings[index] is not { Name.Length: > 0 } binding ||
+                binding.Declaration != -1 && ((uint)binding.Declaration >= (uint)occurrences.Length ||
+                    occurrences[binding.Declaration].Binding != index))
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>Automatic and preference variables that static rename must neither change nor introduce.</summary>
+    public static bool IsBuiltInVariable(string name) => BuiltInVariables.Contains(name);
+
+    /// <summary>Common parameter names that a renamed function parameter must not take.</summary>
+    public static bool IsCommonParameter(string name) => CommonParameters.Contains(name);
+
+    private static readonly HashSet<string> BuiltInVariables = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "$", "?", "^", "_", "args", "ConfirmPreference", "ConsoleFileName", "DebugPreference", "EnabledExperimentalFeatures",
+        "Error", "ErrorActionPreference", "ErrorView", "Event", "EventArgs", "EventSubscriber", "ExecutionContext", "false",
+        "foreach", "FormatEnumerationLimit", "HOME", "Host", "InformationPreference", "input", "IsCoreCLR", "IsLinux",
+        "IsMacOS", "IsWindows", "LASTEXITCODE", "LogCommandHealthEvent", "LogCommandLifecycleEvent", "LogEngineHealthEvent",
+        "LogEngineLifecycleEvent", "LogProviderHealthEvent", "LogProviderLifecycleEvent", "Matches", "MaximumHistoryCount",
+        "MyInvocation", "NestedPromptLevel", "null", "OFS", "OutputEncoding", "PID", "PROFILE", "ProgressPreference",
+        "PSBoundParameters", "PSCmdlet", "PSCommandPath", "PSCulture", "PSDebugContext", "PSDefaultParameterValues",
+        "PSEdition", "PSEmailServer", "PSHOME", "PSItem", "PSModuleAutoLoadingPreference", "PSNativeCommandArgumentPassing",
+        "PSNativeCommandUseErrorActionPreference", "PSScriptRoot", "PSSenderInfo", "PSSessionApplicationName",
+        "PSSessionConfigurationName", "PSSessionOption", "PSStyle", "PSUICulture", "PSVersionTable", "PWD", "Sender",
+        "ShellId", "StackTrace", "switch", "this", "Transcript", "true", "VerbosePreference", "WarningPreference",
+        "WhatIfPreference",
+    };
+
+    private static readonly HashSet<string> CommonParameters = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Confirm", "Debug", "ErrorAction", "ErrorVariable", "InformationAction", "InformationVariable", "OutBuffer",
+        "OutVariable", "PipelineVariable", "ProgressAction", "Verbose", "WarningAction", "WarningVariable", "WhatIf",
+    };
 
     public static Task SendFormattingRequestAsync(Stream stream, string text, FormatOptions options,
         CancellationToken cancellationToken) =>

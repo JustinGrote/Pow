@@ -9,9 +9,14 @@ internal sealed partial class LanguageServer
         EnsureRunning();
         return renameOptions?.PrepareProvider == true && AllowsLocalRename(value.TextDocument.Uri)
             ? WithAnalysisAsync<PrepareRenameResult?>(new(value.TextDocument), (document, result) =>
-                RenameTarget(document, result, value.Position) is { } target
-                    ? new(document.Range(target.Occurrence.Start, target.Occurrence.End), target.Occurrence.Name) : null,
-                cancellationToken)
+            {
+                if (RenameTarget(document, result, value.Position) is { } target)
+                    return new(document.Range(target.Occurrence.Start, target.Occurrence.End), target.Occurrence.Name);
+                if (VariableRenameTarget(document, result, RequestOffset(document, value.Position)) is { Occurrence: var variable })
+                    return new(document.Range(variable.NameStart, variable.NameEnd),
+                        document.Text[variable.NameStart..variable.NameEnd]);
+                return null;
+            }, cancellationToken)
             : Task.FromResult<PrepareRenameResult?>(null);
     }
 
@@ -20,14 +25,18 @@ internal sealed partial class LanguageServer
     {
         EnsureRunning();
         if (renameOptions is null || !AllowsLocalRename(value.TextDocument.Uri))
-            throw new LocalRpcException("PowerShell rename requires versioned edits in a script or untitled buffer.") { ErrorCode = -32803 };
-        if (!IsBareFunctionName(value.NewName))
-            throw new LocalRpcException("Choose a verb-noun function name using letters, digits, hyphens, or underscores.") { ErrorCode = -32602 };
+            throw new LocalRpcException("PowerShell rename requires versioned edits in a script, module, or untitled buffer.") { ErrorCode = -32803 };
 
         return WithAnalysisAsync(new(value.TextDocument), (document, result) =>
         {
             if (RenameTarget(document, result, value.Position) is not { } target)
-                throw new LocalRpcException("Rename is only available for unambiguous calls to local functions.") { ErrorCode = -32803 };
+            {
+                if (VariableRenameTarget(document, result, RequestOffset(document, value.Position)) is { } variable)
+                    return RenameVariable(document, value.TextDocument.Uri, variable, value.NewName ?? "");
+                throw new LocalRpcException("Rename is only available for local functions and unambiguous variables.") { ErrorCode = -32803 };
+            }
+            if (!IsBareFunctionName(value.NewName))
+                throw new LocalRpcException("Choose a verb-noun function name using letters, digits, hyphens, or underscores.") { ErrorCode = -32602 };
             if (!StringComparer.OrdinalIgnoreCase.Equals(target.Occurrence.Name, value.NewName) &&
                 document.Text.Contains(value.NewName, StringComparison.OrdinalIgnoreCase))
                 throw new LocalRpcException("The new name already appears in this script.") { ErrorCode = -32803 };
@@ -63,7 +72,7 @@ internal sealed partial class LanguageServer
     private static bool AllowsLocalRename(string uri) =>
         Uri.TryCreate(uri, UriKind.Absolute, out var document) &&
         (document.Scheme == "untitled" ||
-         (document.IsFile && !document.IsUnc && Path.GetExtension(document.LocalPath).Equals(".ps1", StringComparison.OrdinalIgnoreCase)));
+         (document.IsFile && !document.IsUnc && Path.GetExtension(document.LocalPath).ToLowerInvariant() is ".ps1" or ".psm1"));
 
     private static bool IsBareFunctionName(string? name)
     {

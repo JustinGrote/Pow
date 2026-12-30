@@ -509,6 +509,22 @@ $Name
         (Get-PowAnalysis -Text "$script`nif (").ParameterVariableUses | Should -BeNullOrEmpty
     }
 
+    It 'projects scope-aware variable bindings and blocks rename for shadowed or dynamic names' {
+        $script = "`$count = 1`nfunction Show { `$count = 2; `$count; `$other }`n`"`$count`"; `$other = 3`nSet-Variable -Name taken -Value 1; `$taken"
+        $variables = (Get-PowAnalysis -Text $script).Variables
+        $variables | Should -Not -BeNullOrEmpty
+        $describe = { param($binding) '{0}:{1}' -f $binding.Name, $binding.Renameable }
+        $variables.Bindings.ForEach({ & $describe $_ }) | Sort-Object | Should -Be @(
+            'count:False', 'count:False', 'other:True', 'taken:False')
+        $other = [array]::IndexOf($variables.Bindings.Name, 'other')
+        $uses = $variables.Occurrences | Where-Object Binding -EQ $other
+        $uses.Kind | Should -Be @('Read', 'Write')
+        $script.Substring($uses[0].NameStart, $uses[0].NameEnd - $uses[0].NameStart) | Should -Be 'other'
+        $variables.DynamicNames | Should -Be @('taken')
+        (Get-PowAnalysis -Text "$script`nif (").Variables | Should -BeNullOrEmpty
+        (Get-PowAnalysis -Text $script -SymbolsOnly).Variables | Should -BeNullOrEmpty
+    }
+
     It 'caps parameter variable uses without failing the analysis' {
         $limit = [PowerShellLsp.Worker.AnalysisProtocol]::MaximumParameterVariableUses
         $script = 'function Show-Example($Name) {' + ('$Name;' * ($limit + 1)) + '}'

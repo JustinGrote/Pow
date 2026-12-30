@@ -721,6 +721,9 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
             if (result.TypeInfo is { } types && FindLocalType(types, offset) is { } type)
                 return LocalTypeOccurrences(types, type, includeDeclaration: true)
                     .Select(item => Highlight(item.Start, item.End, item.Declaration)).ToArray();
+            if (FindLocalVariable(document, result, offset) is { } variable)
+                return LocalVariableOccurrences(variable, includeDeclaration: true)
+                    .Select(item => Highlight(item.Start, item.End, item.Declaration)).ToArray();
             if (FindLocalParameter(document, result, offset, matchDeclaration: true) is { } parameter)
                 return LocalParameterOccurrences(document, result, parameter, includeDeclaration: true)
                     .Select(item => Highlight(item.Start, item.End, item.Declaration)).ToArray();
