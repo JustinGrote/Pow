@@ -159,7 +159,7 @@ public static class StaticPowerShellSymbols
     {
         List<OutlineSymbol> symbols = [];
         if (GetDataFileHashtable(root) is { } data)
-            AddDataKeys(data, symbols, depth: 0);
+            AddDataKeys(data, symbols);
         else
             AddScriptVariables(root, symbols);
         return symbols.Count == 0 ? null : [.. symbols];
@@ -181,22 +181,31 @@ public static class StaticPowerShellSymbols
         return hashtable is not null;
     }
 
-    private static void AddDataKeys(HashtableAst hashtable, List<OutlineSymbol> symbols, int depth)
+    private static void AddDataKeys(HashtableAst hashtable, List<OutlineSymbol> symbols)
     {
-        // Deeper levels are flattened by the outline depth limit, so stop walking well beyond it.
-        const int maximumDepth = 32;
-        foreach (var (key, value) in hashtable.KeyValuePairs)
+        // Walk iteratively so deep literals reach the symbol cap; the host flattens levels beyond its display depth.
+        var pending = new Stack<IEnumerator<Tuple<ExpressionAst, StatementAst>>>();
+        pending.Push(hashtable.KeyValuePairs.GetEnumerator());
+        while (pending.TryPeek(out var pairs))
         {
+            if (!pairs.MoveNext())
+            {
+                pending.Pop().Dispose();
+                continue;
+            }
             if (symbols.Count == AnalysisProtocol.MaximumOutlineSymbols)
-                return;
+                break;
+            var (key, value) = pairs.Current;
             var name = key is StringConstantExpressionAst constant ? constant.Value : key.Extent.Text;
             if (string.IsNullOrWhiteSpace(name))
                 continue;
             symbols.Add(new(key.Extent.StartOffset, Math.Max(key.Extent.EndOffset, value.Extent.EndOffset),
                 key.Extent.StartOffset, key.Extent.EndOffset, name, OutlineSymbolKind.DataKey));
-            if (depth < maximumDepth && IsHashtableLiteral(value, out var nested))
-                AddDataKeys(nested, symbols, depth + 1);
+            if (IsHashtableLiteral(value, out var nested))
+                pending.Push(nested.KeyValuePairs.GetEnumerator());
         }
+        while (pending.TryPop(out var remaining))
+            remaining.Dispose();
     }
 
     private static void AddScriptVariables(ScriptBlockAst root, List<OutlineSymbol> symbols)
