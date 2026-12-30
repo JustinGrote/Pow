@@ -34,8 +34,29 @@
         "command": "pow.openSession",
         "title": "Pow: Open Shared Terminal",
         "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "pow.runSelection",
+        "title": "Run Selection",
+        "category": "Pow",
+        "enablement": "isWorkspaceTrusted && editorLangId == powershell"
       }
     ],
+    "keybindings": [
+      {
+        "command": "pow.runSelection",
+        "key": "f8",
+        "when": "editorTextFocus && editorLangId == powershell && isWorkspaceTrusted"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        { "command": "pow.runSelection", "when": "editorLangId == powershell && isWorkspaceTrusted" }
+      ],
+      "editor/context": [
+        { "command": "pow.runSelection", "when": "editorLangId == powershell && isWorkspaceTrusted", "group": "navigation@100" }
+      ]
+    },
     "configuration": {
       "title": "Pow",
       "properties": {
