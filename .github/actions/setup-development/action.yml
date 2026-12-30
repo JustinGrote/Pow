@@ -6,6 +6,8 @@ runs:
     - uses: actions/setup-dotnet@v5
       with:
         global-json-file: global.json
+        cache: true
+        cache-dependency-path: Directory.Packages.props
     - uses: oven-sh/setup-bun@v2
       with:
         bun-version-file: package.json

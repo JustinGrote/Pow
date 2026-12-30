@@ -8,6 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Specter" />
-    <PackageReference Include="System.Management.Automation" Version="7.4.22" PrivateAssets="all" ExcludeAssets="runtime" />
+    <PackageReference Include="System.Management.Automation" PrivateAssets="all" ExcludeAssets="runtime" />
   </ItemGroup>
 </Project>
