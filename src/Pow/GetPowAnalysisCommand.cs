@@ -90,7 +90,8 @@ public sealed class GetPowAnalysisCommand : PSCmdlet
                 : null;
         return new(AnalysisProtocol.Version, diagnostics, functions, folds, highlights, occurrences, links,
             hasDynamicInvocation, GetTypeAnalysis(ast, tokens, text, includeOutline: includeOutline),
-            externalCalls?.ToArray(), functionCalls, parameterVariableUses);
+            externalCalls?.ToArray(), functionCalls, parameterVariableUses,
+            includeOutline ? StaticPowerShellSymbols.GetOutlineSymbols(ast) : null);
     }
 
     private static HighlightKind? GetTokenHighlightKind(Token token)

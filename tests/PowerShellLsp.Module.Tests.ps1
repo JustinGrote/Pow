@@ -375,6 +375,7 @@ Write-Output "$PSScriptRoot/not-a-call.ps1"
         $outline = Get-PowAnalysis -Text "$text`nclass Sample { [int] `$Value }" -IncludeOutline
         $outline.Diagnostics[0].Code | Should -Be 'PowerShellLspStaticParseDeferred'
         $outline.TypeInfo | Should -BeNullOrEmpty
+        $outline.Outline | Should -BeNullOrEmpty
 
         $options = [PowerShellLsp.Worker.FormatOptions]::new(4, $true, $null)
         $format = [Pow.Module.RuleAnalysis]::FormatBuiltin($text, $options)

@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Management.Automation.Language;
 using PowerShellLsp.Worker;
 
@@ -148,6 +149,87 @@ public static class StaticPowerShellSymbols
             }
             return AstVisitAction.Continue;
         }
+    }
+
+    /// <summary>
+    /// Projects data-file hashtable keys when the script is a single hashtable literal, such as a module manifest;
+    /// otherwise projects the first top-level assignment of each script-scope variable.
+    /// </summary>
+    public static OutlineSymbol[]? GetOutlineSymbols(ScriptBlockAst root)
+    {
+        List<OutlineSymbol> symbols = [];
+        if (GetDataFileHashtable(root) is { } data)
+            AddDataKeys(data, symbols, depth: 0);
+        else
+            AddScriptVariables(root, symbols);
+        return symbols.Count == 0 ? null : [.. symbols];
+    }
+
+    private static HashtableAst? GetDataFileHashtable(ScriptBlockAst root) =>
+        root is
+        {
+            ParamBlock: null, DynamicParamBlock: null, BeginBlock: null, ProcessBlock: null, CleanBlock: null,
+            EndBlock: { Unnamed: true, Traps: null or { Count: 0 }, Statements: [PipelineAst pipeline] },
+        } && IsHashtableLiteral(pipeline, out var hashtable) ? hashtable : null;
+
+    private static bool IsHashtableLiteral(StatementAst statement, [NotNullWhen(true)] out HashtableAst? hashtable)
+    {
+        hashtable = statement is PipelineAst
+        {
+            PipelineElements: [CommandExpressionAst { Redirections.Count: 0, Expression: HashtableAst literal }],
+        } ? literal : null;
+        return hashtable is not null;
+    }
+
+    private static void AddDataKeys(HashtableAst hashtable, List<OutlineSymbol> symbols, int depth)
+    {
+        // Deeper levels are flattened by the outline depth limit, so stop walking well beyond it.
+        const int maximumDepth = 32;
+        foreach (var (key, value) in hashtable.KeyValuePairs)
+        {
+            if (symbols.Count == AnalysisProtocol.MaximumOutlineSymbols)
+                return;
+            var name = key is StringConstantExpressionAst constant ? constant.Value : key.Extent.Text;
+            if (string.IsNullOrWhiteSpace(name))
+                continue;
+            symbols.Add(new(key.Extent.StartOffset, Math.Max(key.Extent.EndOffset, value.Extent.EndOffset),
+                key.Extent.StartOffset, key.Extent.EndOffset, name, OutlineSymbolKind.DataKey));
+            if (depth < maximumDepth && IsHashtableLiteral(value, out var nested))
+                AddDataKeys(nested, symbols, depth + 1);
+        }
+    }
+
+    private static void AddScriptVariables(ScriptBlockAst root, List<OutlineSymbol> symbols)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var blocks = new[] { root.BeginBlock, root.ProcessBlock, root.EndBlock, root.CleanBlock };
+        foreach (var assignment in blocks.OfType<NamedBlockAst>().SelectMany(static block => block.Statements)
+                     .OfType<AssignmentStatementAst>())
+            foreach (var variable in AssignedVariables(assignment.Left))
+            {
+                if (symbols.Count == AnalysisProtocol.MaximumOutlineSymbols)
+                    return;
+                var path = variable.VariablePath;
+                if (path.IsDriveQualified || variable.Splatted ||
+                    string.Equals(path.UserPath, "null", StringComparison.OrdinalIgnoreCase) || !seen.Add(path.UserPath))
+                    continue;
+                var extent = variable.Extent;
+                symbols.Add(new(assignment.Extent.StartOffset, assignment.Extent.EndOffset,
+                    extent.StartOffset, extent.EndOffset, "$" + path.UserPath, OutlineSymbolKind.Variable));
+            }
+    }
+
+    private static IEnumerable<VariableExpressionAst> AssignedVariables(ExpressionAst target)
+    {
+        // Unwrap [type] and attribute prefixes; member and index targets do not declare variables.
+        while (target is AttributedExpressionAst attributed)
+            target = attributed.Child;
+        if (target is VariableExpressionAst variable)
+            yield return variable;
+        else if (target is ArrayLiteralAst list)
+            foreach (var element in list.Elements)
+                foreach (var nested in AssignedVariables(element))
+                    yield return nested;
     }
 
     public static FunctionSymbol GetOutlineFunction(FunctionDefinitionAst function, Token[] tokens)
