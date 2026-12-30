@@ -42,6 +42,9 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
     private bool codeLenses;
     private bool referenceLenses;
     private bool showReferencesCommand;
+    private bool codeLensRefresh;
+    private bool codeLensRefreshRunning;
+    private bool codeLensRefreshDirty;
     private bool inlineCompletions;
     private bool inlineValues;
     private bool completionEditRangeDefault;
@@ -74,6 +77,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
         InitializeTerminalEditor(value.Capabilities);
         referenceLenses = codeLenses &&
             value.Capabilities.TextDocument?.CodeLens?.ResolveSupport?.Properties?.Contains("command", StringComparer.Ordinal) == true;
+        codeLensRefresh = referenceLenses && value.Capabilities.Workspace?.CodeLens?.RefreshSupport == true;
         showReferencesCommand = referenceLenses && value.InitializationOptions.ValueKind == JsonValueKind.Object &&
             value.InitializationOptions.TryGetProperty("showReferencesCommand", out var references) &&
             references.ValueKind == JsonValueKind.True;
@@ -664,12 +668,46 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
 
     private void InvalidateWorkspace()
     {
+        if (Volatile.Read(ref state) == 1 && codeLensRefresh && (workspaceModel is not null || codeLensRefreshRunning))
+        {
+            codeLensRefreshDirty = true;
+            if (!codeLensRefreshRunning)
+            {
+                codeLensRefreshRunning = true;
+                _ = RefreshCodeLensesAsync();
+            }
+        }
         workspaceModel = null;
         if (obsoleteWorkspace is not { } obsolete)
             return;
         obsoleteWorkspace = null;
         obsolete.Cancel();
         obsolete.Dispose();
+    }
+
+    private async Task RefreshCodeLensesAsync()
+    {
+        await Task.Yield();
+        while (true)
+        {
+            lock (documents)
+            {
+                if (!codeLensRefreshDirty || Volatile.Read(ref state) != 1)
+                {
+                    codeLensRefreshRunning = false;
+                    return;
+                }
+                codeLensRefreshDirty = false;
+            }
+            try
+            {
+                await clientRequest("workspace/codeLens/refresh", new(), CancellationToken.None);
+            }
+            catch (Exception ex) when (ex is IOException or ConnectionLostException or ObjectDisposedException or RemoteInvocationException)
+            {
+                Console.Error.WriteLine($"PowerShell code lens refresh failed ({ex.GetType().Name}).");
+            }
+        }
     }
 
     private static string? LocalPath(string? uri)

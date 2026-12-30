@@ -40,7 +40,9 @@ internal sealed record WindowClientCapabilities(ShowDocumentClientCapabilities? 
 internal sealed record ShowDocumentClientCapabilities(bool Support);
 internal sealed record WorkspaceClientCapabilities(WorkspaceEditClientCapabilities? WorkspaceEdit,
     FileOperationsClientCapabilities? FileOperations, WorkspaceDiagnosticClientCapabilities? Diagnostics,
-    SemanticTokensWorkspaceClientCapabilities? SemanticTokens, bool ApplyEdit = false);
+    SemanticTokensWorkspaceClientCapabilities? SemanticTokens, bool ApplyEdit = false,
+    CodeLensWorkspaceClientCapabilities? CodeLens = null);
+internal sealed record CodeLensWorkspaceClientCapabilities(bool RefreshSupport);
 internal sealed record SemanticTokensWorkspaceClientCapabilities(bool RefreshSupport);
 internal sealed record WorkspaceDiagnosticClientCapabilities(bool RefreshSupport);
 internal sealed record FileOperationsClientCapabilities(bool WillRename);
@@ -189,7 +191,8 @@ internal sealed record CodeLens(LspRange Range,
 internal sealed record LspCommand(string Title, string Command,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement[]? Arguments = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Tooltip = null);
-internal sealed record CallLensTarget(string Uri, int Version, string Name, int Start);
+internal sealed record CallLensTarget(string Uri, int Version, string Name, int Start,
+    long? DiskLength = null, long? DiskWriteTicks = null);
 /// <summary>The argument of the client-side <c>pow.showReferences</c> lens command.</summary>
 internal sealed record ReferencesLensArgument(string Uri, Position Position, Location[] Locations);
 internal sealed record ExecuteCommandParams(string Command, CallLensTarget[]? Arguments);

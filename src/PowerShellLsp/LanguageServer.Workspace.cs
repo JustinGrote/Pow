@@ -10,7 +10,8 @@ internal sealed partial class LanguageServer
     private sealed record WorkspaceModel(CancellationToken Generation, Task<(WorkspaceFile[] Files, long Completed)> Build);
 
     /// <summary>A function reference with the offset that identifies it in its document version.</summary>
-    private sealed record FunctionReference(string Uri, int? Version, int Start, LspRange Range)
+    private sealed record FunctionReference(string Uri, int? Version, int Start, LspRange Range,
+        WorkspaceSymbolIndex.Fingerprint? DiskFingerprint)
     {
         internal Location Location => new(Uri, Range);
     }
@@ -42,11 +43,14 @@ internal sealed partial class LanguageServer
             }
         }
 
-        await using var progress = started && workDoneToken.ValueKind != JsonValueKind.Undefined
-            ? await BeginWorkDoneProgressAsync(workDoneToken, "Indexing PowerShell workspace") : default;
         try
         {
-            return (await build.WaitAsync(cancellationToken)).Files;
+            WorkspaceFile[] files;
+            await using (started && workDoneToken.ValueKind != JsonValueKind.Undefined
+                ? await BeginWorkDoneProgressAsync(workDoneToken, "Indexing PowerShell workspace") : default)
+                files = (await build.WaitAsync(cancellationToken)).Files;
+            obsolete.ThrowIfCancellationRequested();
+            return files;
         }
         catch (OperationCanceledException) when (obsolete.IsCancellationRequested)
         {
@@ -122,10 +126,10 @@ internal sealed partial class LanguageServer
     {
         var references = new List<FunctionReference>();
         var seen = new HashSet<(string, int)>();
-        void Add(string uri, int? version, int start, LspRange range)
+        void Add(string uri, int? version, int start, LspRange range, WorkspaceSymbolIndex.Fingerprint? fingerprint = null)
         {
             if (references.Count < WorkspaceSymbolIndex.MaxResults && seen.Add((uri, start)))
-                references.Add(new(uri, version, start, range));
+                references.Add(new(uri, version, start, range, fingerprint));
         }
 
         int version = source.Snapshot.Version;
@@ -135,12 +139,9 @@ internal sealed partial class LanguageServer
                 if ((includeDeclaration || !item.Declaration) && StringComparer.OrdinalIgnoreCase.Equals(item.Name, name))
                     Add(source.Uri, version, item.Start, source.Snapshot.Range(item.Start, item.End));
         }
-        else
-        {
-            foreach (var call in source.Analysis.CommandCalls ?? [])
-                if (StringComparer.OrdinalIgnoreCase.Equals(call.Name, name))
-                    Add(source.Uri, version, call.Start, source.Snapshot.Range(call.Start, call.End));
-        }
+        foreach (var call in source.Analysis.CommandCalls ?? [])
+            if (StringComparer.OrdinalIgnoreCase.Equals(call.Name, name))
+                Add(source.Uri, version, call.Start, source.Snapshot.Range(call.Start, call.End));
 
         foreach (var file in files)
         {
@@ -150,10 +151,10 @@ internal sealed partial class LanguageServer
             if (target && includeDeclaration)
                 foreach (var function in file.Functions)
                     if (StringComparer.OrdinalIgnoreCase.Equals(function.Name, name))
-                        Add(file.Uri, file.Version, function.Start, function.Range);
+                        Add(file.Uri, file.Version, function.Start, function.Range, file.DiskFingerprint);
             foreach (var call in file.Calls)
                 if (StringComparer.OrdinalIgnoreCase.Equals(call.Name, name))
-                    Add(file.Uri, file.Version, call.Start, call.Range);
+                    Add(file.Uri, file.Version, call.Start, call.Range, file.DiskFingerprint);
         }
         return references;
     }

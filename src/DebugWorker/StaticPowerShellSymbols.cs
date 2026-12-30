@@ -22,7 +22,7 @@ public static class StaticPowerShellSymbols
             if (command.InvocationOperator != TokenKind.Unknown ||
                 command.CommandElements[0] is not StringConstantExpressionAst
                     { StringConstantType: StringConstantType.BareWord } name ||
-                name.Value.Length == 0 || name.Value.IndexOfAny([':', '/', '\\', '.', '$']) >= 0)
+                name.Value.Length == 0 || name.Value.IndexOfAny([':', '/', '\\', '$']) >= 0)
                 continue;
             calls.Add(new(name.Extent.StartOffset, name.Extent.EndOffset, name.Value));
             if (calls.Count == AnalysisProtocol.MaximumCommandCalls)

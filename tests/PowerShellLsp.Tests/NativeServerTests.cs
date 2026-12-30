@@ -10,6 +10,50 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
 {
     private const string Uri = "file:///test.ps1";
 
+    [Fact]
+    public async Task WorkspaceReferencesIncludeNestedCallsAndDottedFunctionNames()
+    {
+        var directory = Directory.CreateTempSubdirectory("pow-workspace-dotted-");
+        var library = new Uri(Path.Combine(directory.FullName, "lib.psm1")).AbsoluteUri;
+        var caller = new Uri(Path.Combine(directory.FullName, "caller.ps1")).AbsoluteUri;
+        const string libraryText = "function Get.Shared {}\n1 | ForEach-Object { Get.Shared }\n";
+        const string callerText = "Get.Shared\n";
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(directory.FullName, "lib.psm1"), libraryText);
+            await File.WriteAllTextAsync(Path.Combine(directory.FullName, "caller.ps1"), callerText);
+            await using var server = new NativeServer();
+            await server.InitializeAsync(rootUri: new Uri(directory.FullName).AbsoluteUri, lensNavigation: true, lensResolve: true);
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri = library, version = 1, text = libraryText } });
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri = caller, version = 1, text = callerText } });
+
+            var definition = await server.RequestAsync("textDocument/definition",
+                new { textDocument = new { uri = caller }, position = new { line = 0, character = 2 } });
+            Assert.Equal(library, definition.GetProperty("uri").GetString());
+            async Task<(string, int)[]> References(string uri, int character) =>
+                [.. (await server.RequestAsync("textDocument/references", new
+                {
+                    textDocument = new { uri }, position = new { line = 0, character },
+                    context = new { includeDeclaration = false },
+                })).EnumerateArray().Select(location => (location.GetProperty("uri").GetString()!,
+                    location.GetProperty("range").GetProperty("start").GetProperty("line").GetInt32())).Order()];
+            var expected = new[] { (caller, 0), (library, 1) }.Order().ToArray();
+            Assert.Equal(expected, await References(library, 12));
+            Assert.Equal(expected, await References(caller, 2));
+            var lens = Assert.Single((await server.RequestAsync("textDocument/codeLens",
+                new { textDocument = new { uri = library } })).EnumerateArray());
+            var resolved = await server.RequestAsync("codeLens/resolve", lens);
+            Assert.Equal("2 references", resolved.GetProperty("command").GetProperty("title").GetString());
+            await server.ShutdownAsync();
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("pow-d-d8175f01b2814a0687cfbd2ecaf61181", true)]
     [InlineData("pow-d-d8175f01b2814a0687cfbd2ecaf6118g", false)]
@@ -411,6 +455,20 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
                     return true;
                 });
                 Assert.Equal(JsonValueKind.Null, opened.GetProperty("result").ValueKind);
+
+                await File.WriteAllTextAsync(callerPath, "\nGet-Shared\n\nGet-Shared\n");
+                var staleCall = await server.ExchangeAsync("workspace/executeCommand", shared);
+                Assert.Equal(-32801, staleCall.GetProperty("error").GetProperty("code").GetInt32());
+
+                await server.SendAsync("textDocument/didOpen", null,
+                    new { textDocument = new { uri = caller, version = 1, text = "Get-Shared\n\nGet-Shared\n" } });
+                var openedBuffer = await server.ExchangeAsync("workspace/executeCommand", shared, parameters =>
+                {
+                    var expected = JsonSerializer.SerializeToElement(new { uri = caller, takeFocus = true, selection = Range(0, 0, 0, 10) });
+                    Assert.True(JsonElement.DeepEquals(expected, parameters), parameters.GetRawText());
+                    return true;
+                });
+                Assert.Equal(JsonValueKind.Null, openedBuffer.GetProperty("result").ValueKind);
             }
 
             await server.SendAsync("textDocument/didChange", null, new
@@ -469,6 +527,41 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             }
             Assert.Equal(new[] { "begin", "end" }, await Progress(900));
             Assert.Empty(await Progress(901));
+            await server.ShutdownAsync();
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task WorkspaceChangesRefreshResolvedReferenceLensesWhenSupported()
+    {
+        var directory = Directory.CreateTempSubdirectory("pow-lens-refresh-");
+        var library = new Uri(Path.Combine(directory.FullName, "lib.psm1")).AbsoluteUri;
+        var caller = new Uri(Path.Combine(directory.FullName, "caller.ps1")).AbsoluteUri;
+        const string text = "function Get-Shared {}\n";
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(directory.FullName, "caller.ps1"), "Get-Shared\n");
+            await using var server = new NativeServer();
+            await server.InitializeAsync(rootUri: new Uri(directory.FullName).AbsoluteUri, lensNavigation: true,
+                lensResolve: true, codeLensRefresh: true);
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri = library, version = 1, text } });
+            var lens = Assert.Single((await server.RequestAsync("textDocument/codeLens",
+                new { textDocument = new { uri = library } })).EnumerateArray());
+            Assert.Equal("1 reference", (await server.RequestAsync("codeLens/resolve", lens))
+                .GetProperty("command").GetProperty("title").GetString());
+
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri = caller, version = 1, text = "" } });
+            var refresh = await server.ReadAsync();
+            Assert.Equal("workspace/codeLens/refresh", refresh.GetProperty("method").GetString());
+            await server.SendFrameAsync(new { jsonrpc = "2.0", id = refresh.GetProperty("id"), result = (object?)null });
+            Assert.Equal("0 references", (await server.RequestAsync("codeLens/resolve", lens))
+                .GetProperty("command").GetProperty("title").GetString());
             await server.ShutdownAsync();
         }
         finally
@@ -2344,7 +2437,8 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             bool? completionApplyKindSupport = null, bool? markupMessageSupport = null, object? signatureHelp = null,
             bool workDoneProgress = false, object? initializationOptions = null, bool semanticTokensRefresh = false,
             bool diagnosticsRefresh = false, string[]? positionEncodings = null, bool snippetEdits = false,
-            bool editorRequests = false, bool applyEdit = false, string[]? hoverContentFormat = null, bool lensResolve = false)
+            bool editorRequests = false, bool applyEdit = false, string[]? hoverContentFormat = null, bool lensResolve = false,
+            bool codeLensRefresh = false)
         {
             object? completionList = completionApplyKindSupport is { } support
                 ? new { itemDefaults = completionItemDefaults, applyKindSupport = support }
@@ -2375,6 +2469,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
                         workspaceFolders = true, workspaceEdit = new { documentChanges = true, snippetEditSupport = snippetEdits }, applyEdit,
                         semanticTokens = semanticTokensRefresh ? new { refreshSupport = true } : null,
                         diagnostics = diagnosticsRefresh ? new { refreshSupport = true } : null,
+                        codeLens = codeLensRefresh ? new { refreshSupport = true } : null,
                     },
                     window = lensNavigation.HasValue || workDoneProgress ? new
                     {

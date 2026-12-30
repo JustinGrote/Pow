@@ -107,7 +107,7 @@ internal sealed class WorkspaceSymbolIndex(PowerShellWorker worker, PositionEnco
         var snapshot = new TextSnapshot(0, text, positionEncoding);
         var uri = new Uri(file.FullName).AbsoluteUri;
         return new(fingerprint, GetSymbols(uri, snapshot, result).Take(MaxSymbolsPerFile).ToArray(),
-            WorkspaceFile.Create(uri, null, snapshot, result, MaxCallsPerFile));
+            WorkspaceFile.Create(uri, null, snapshot, result, MaxCallsPerFile) with { DiskFingerprint = fingerprint });
     }
 
     internal static async Task<string?> ReadScriptAsync(FileInfo file, Fingerprint fingerprint, CancellationToken cancellationToken)
@@ -235,6 +235,7 @@ internal sealed record WorkspaceName(string Name, int Start, LspRange Range);
 /// <summary>Function declarations and plain command calls of an open buffer or indexed disk file.</summary>
 internal sealed record WorkspaceFile(string Uri, int? Version, WorkspaceName[] Functions, WorkspaceName[] Calls)
 {
+    internal WorkspaceSymbolIndex.Fingerprint? DiskFingerprint { get; init; }
     internal bool Declares(string name) =>
         Array.Exists(Functions, function => StringComparer.OrdinalIgnoreCase.Equals(function.Name, name));
 

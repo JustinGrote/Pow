@@ -73,7 +73,8 @@ internal sealed partial class LanguageServer
                 LspJson.Default.ReferencesLensArgument)]);
         else if (references.FirstOrDefault() is { } first)
             command = new(title, ShowFirstCall,
-                [LensArgument(new(first.Uri, first.Version ?? DiskVersion, target.Name, first.Start))],
+                [LensArgument(new(first.Uri, first.Version ?? DiskVersion, target.Name, first.Start,
+                    first.DiskFingerprint?.Length, first.DiskFingerprint?.WriteTimeUtc.Ticks))],
                 first.Uri == target.Uri
                     ? $"Jump to line {first.Range.Start.Line + 1}, where {target.Name} is called in this script."
                     : $"Jump to the first call of {target.Name}.");
@@ -125,10 +126,20 @@ internal sealed partial class LanguageServer
         if (!referenceLenses)
             throw new LocalRpcException("Invalid PowerShell command.") { ErrorCode = -32602 };
         var files = await GetWorkspaceFilesAsync(default, cancellationToken);
-        if (Array.Find(files, file => file.Version is null && file.Uri == target.Uri) is { } disk &&
+        if (Array.Find(files, file => file.Uri == target.Uri) is { } disk &&
+            (disk.Version is not null || IsCurrentDiskTarget(disk, target)) &&
             Array.Find(disk.Calls, call => call.Start == target.Start &&
                 StringComparer.OrdinalIgnoreCase.Equals(call.Name, target.Name)) is { } match)
             return new(disk.Uri, match.Range);
         throw new LocalRpcException("The PowerShell call is no longer available.") { ErrorCode = -32801 };
+    }
+
+    private static bool IsCurrentDiskTarget(WorkspaceFile file, CallLensTarget target)
+    {
+        if (LocalPath(file.Uri) is not { } path || target.DiskLength is not { } length ||
+            target.DiskWriteTicks is not { } ticks || file.DiskFingerprint is not { } indexed ||
+            indexed.Length != length || indexed.WriteTimeUtc.Ticks != ticks)
+            return false;
+        return WorkspaceSymbolIndex.IsCurrent(new FileInfo(path), indexed);
     }
 }

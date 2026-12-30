@@ -49,6 +49,8 @@ public sealed partial class NativeServerTests
         Assert.Equal(EditorStatus.Unauthorized, (await SendEditorAsync(pipeName,
             Request(new byte[32], EditorRequestKind.ShowMessage, text: "forged"))).Status);
 
+        var editorPath = Path.Combine(Path.GetTempPath(), "test.ps1");
+        var editorUri = new System.Uri(editorPath).AbsoluteUri;
         var reading = SendEditorAsync(pipeName, Request(token, EditorRequestKind.GetEditorContext));
         var contextRequest = await ReadServerRequestAsync(server, "powershell/editorRequest");
         Assert.Equal("getEditorContext", contextRequest.GetProperty("params").GetProperty("kind").GetString());
@@ -62,14 +64,14 @@ public sealed partial class NativeServerTests
                 status = "ok",
                 context = new
                 {
-                    uri = Uri, languageId = "powershell", version = 2, text = "a😀xb\nline",
+                    uri = editorUri, languageId = "powershell", version = 2, text = "a😀xb\nline",
                     selection = Range(0, 5, 0, 6), cursor = new { line = 0, character = 6 },
                 },
             },
         });
         var context = (await reading).Context;
         Assert.NotNull(context);
-        Assert.Equal("/test.ps1", context.Path);
+        Assert.Equal(editorPath, context.Path);
         Assert.Equal(2, context.DocumentVersion);
         Assert.Equal(new EditorPosition(0, 3), context.Selection.Start);
         Assert.Equal(new EditorPosition(0, 4), context.Cursor);
