@@ -276,9 +276,24 @@ async function startLanguageClient(context: ExtensionContext, env: NodeJS.Proces
           workspaceDiagnostics: workspace.getConfiguration("pow").get("workspaceDiagnostics", true),
           ...highlightingSettings(),
           runspaceTimeoutNotification: true,
+          showReferencesCommand: true,
         }),
         synchronize: { fileEvents: files },
         middleware: {
+          async resolveCodeLens(lens, token, next) {
+            const resolved = await next(lens, token);
+            const argument = resolved?.command?.command === "pow.showReferences" ? resolved.command.arguments?.[0] : undefined;
+            if (resolved?.command && isReferencesLensArgument(argument)) {
+              const converter = pending.protocol2CodeConverter;
+              resolved.command = {
+                ...resolved.command,
+                command: "editor.action.showReferences",
+                arguments: [converter.asUri(argument.uri), converter.asPosition(argument.position),
+                  argument.locations.map((location) => converter.asLocation(location))],
+              };
+            }
+            return resolved;
+          },
           workspace: {
             async willRenameFiles(event) {
               const params = pending.code2ProtocolConverter.asWillRenameFilesParams(event);
@@ -472,4 +487,16 @@ export async function deactivate(): Promise<void> {
     terminal?.dispose();
     await stopLanguageClient();
   }
+}
+
+type ReferencesLensArgument = {
+  uri: string;
+  position: { line: number; character: number };
+  locations: { uri: string; range: { start: { line: number; character: number }; end: { line: number; character: number } } }[];
+};
+
+function isReferencesLensArgument(value: unknown): value is ReferencesLensArgument {
+  const argument = value as Partial<ReferencesLensArgument> | undefined;
+  return typeof argument?.uri === "string" && typeof argument.position?.line === "number" &&
+    Array.isArray(argument.locations);
 }

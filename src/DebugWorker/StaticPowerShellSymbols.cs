@@ -6,12 +6,30 @@ namespace PowerShellLsp.Debugging;
 
 public static class StaticPowerShellSymbols
 {
-    public static FunctionSymbol[] GetFunctions(ScriptBlockAst ast) =>
+    public static FunctionSymbol[] GetFunctions(ScriptBlockAst ast, Token[] tokens) =>
         ast.FindAll(static node => node is FunctionDefinitionAst, searchNestedScriptBlocks: true)
             .Cast<FunctionDefinitionAst>()
-            .Select(static function => new FunctionSymbol(
-                function.Extent.StartOffset, function.Extent.EndOffset, function.Name))
+            .Select(function => GetOutlineFunction(function, tokens))
             .ToArray();
+
+    /// <summary>Returns plain bare-word command invocations, which cross-file navigation matches by name.</summary>
+    public static CommandReference[] GetCommandCalls(ScriptBlockAst ast)
+    {
+        var calls = new List<CommandReference>();
+        foreach (var node in ast.FindAll(static node => node is CommandAst, searchNestedScriptBlocks: true))
+        {
+            var command = (CommandAst)node;
+            if (command.InvocationOperator != TokenKind.Unknown ||
+                command.CommandElements[0] is not StringConstantExpressionAst
+                    { StringConstantType: StringConstantType.BareWord } name ||
+                name.Value.Length == 0 || name.Value.IndexOfAny([':', '/', '\\', '.', '$']) >= 0)
+                continue;
+            calls.Add(new(name.Extent.StartOffset, name.Extent.EndOffset, name.Value));
+            if (calls.Count == AnalysisProtocol.MaximumCommandCalls)
+                break;
+        }
+        return [.. calls];
+    }
 
     public static HashSet<int>? GetLabelOffsets(ScriptBlockAst ast, Token[] tokens)
     {

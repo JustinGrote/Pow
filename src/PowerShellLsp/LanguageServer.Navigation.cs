@@ -7,17 +7,17 @@ internal sealed partial class LanguageServer
     private const int MaxDependencyReads = 32;
 
     [JsonRpcMethod("textDocument/definition", UseSingleObjectParameterDeserialization = true)]
-    public Task<Location?> Definition(DocumentPositionParams value, CancellationToken cancellationToken) =>
+    public Task<object?> Definition(DocumentPositionParams value, CancellationToken cancellationToken) =>
         FindDefinitionAsync(value, includeParameters: true, cancellationToken);
 
     [JsonRpcMethod("textDocument/declaration", UseSingleObjectParameterDeserialization = true)]
-    public Task<Location?> Declaration(DocumentPositionParams value, CancellationToken cancellationToken) =>
+    public Task<object?> Declaration(DocumentPositionParams value, CancellationToken cancellationToken) =>
         FindDefinitionAsync(value, includeParameters: false, cancellationToken);
 
-    private async Task<Location?> FindDefinitionAsync(DocumentPositionParams value, bool includeParameters,
+    private async Task<object?> FindDefinitionAsync(DocumentPositionParams value, bool includeParameters,
         CancellationToken cancellationToken)
     {
-        var (source, immediate, call) = await WithAnalysisAsync(new(value.TextDocument), (document, analysis) =>
+        var (source, immediate, call, command) = await WithAnalysisAsync(new(value.TextDocument), (document, analysis) =>
         {
             var source = new NavigationDocument(value.TextDocument.Uri, document, analysis);
             int offset = RequestOffset(document, value.Position);
@@ -25,16 +25,25 @@ internal sealed partial class LanguageServer
                 ? source.Location(function.Start, function.End)
                 : TypeLocation(source.Uri, document, analysis, offset) ??
                     (includeParameters ? LocalParameterDefinitionAt(source, offset) : null);
-            return (source, location, location is null ? ExternalCallAt(source, offset) : null);
+            return location is null
+                ? (source, location, ExternalCallAt(source, offset), UndeclaredCallAt(source, offset))
+                : (source, location, null, null);
         }, cancellationToken);
-        if (immediate is not null || call is null)
+        if (immediate is not null)
             return immediate;
 
-        return await WithDependenciesAsync(source, async (scope, token) =>
-        {
-            var target = await ResolveImportedFunctionAsync(scope, source, call, token);
-            return target is { } found ? found.Document.Location(found.Declaration.Start, found.Declaration.End) : null;
-        }, cancellationToken);
+        if (call is not null && await WithDependenciesAsync(source, async (scope, token) =>
+            {
+                var target = await ResolveImportedFunctionAsync(scope, source, call, token);
+                return target is { } found ? found.Document.Location(found.Declaration.Start, found.Declaration.End) : null;
+            }, cancellationToken) is { } imported)
+            return imported;
+        if (command is null)
+            return null;
+
+        var files = await GetWorkspaceFilesAsync(value.WorkDoneToken, cancellationToken);
+        EnsureCurrent(source);
+        return WorkspaceDefinition(files, DeclaringFiles(files, source.Uri, command.Name), command.Name);
     }
 
     private static Location? LocalParameterDefinitionAt(NavigationDocument source, int offset)
@@ -111,68 +120,54 @@ internal sealed partial class LanguageServer
     [JsonRpcMethod("textDocument/references", UseSingleObjectParameterDeserialization = true)]
     public async Task<Location[]?> References(ReferenceParams value, CancellationToken cancellationToken)
     {
-        var (source, local, external, immediate) =
-            await WithAnalysisAsync<(NavigationDocument, FunctionOccurrence?, CommandReference?, Location[]?)>(
+        var (source, local, external, command, immediate) =
+            await WithAnalysisAsync<(NavigationDocument, FunctionOccurrence?, CommandReference?, CommandReference?, Location[]?)>(
             new(value.TextDocument), (document, analysis) =>
         {
             var source = new NavigationDocument(value.TextDocument.Uri, document, analysis);
             int offset = RequestOffset(document, value.Position);
             var function = LocalDeclarationAt(analysis, offset);
             if (function is null && analysis.TypeInfo is { } types && FindLocalType(types, offset) is { } type)
-                return (source, null, null, LocalTypeOccurrences(types, type, value.Context.IncludeDeclaration)
+                return (source, null, null, null, LocalTypeOccurrences(types, type, value.Context.IncludeDeclaration)
                     .Select(item => source.Location(item.Start, item.End)).ToArray());
             if (function is null && FindLocalVariable(document, analysis, offset) is { } variable)
-                return (source, null, null, LocalVariableOccurrences(variable, value.Context.IncludeDeclaration)
+                return (source, null, null, null, LocalVariableOccurrences(variable, value.Context.IncludeDeclaration)
                     .Select(item => source.Location(item.Start, item.End)).ToArray());
             if (function is null && FindLocalParameter(document, analysis, offset, matchDeclaration: true) is { } parameter)
-                return (source, null, null, LocalParameterOccurrences(document, analysis, parameter, value.Context.IncludeDeclaration)
+                return (source, null, null, null, LocalParameterOccurrences(document, analysis, parameter, value.Context.IncludeDeclaration)
                     .Select(item => source.Location(item.Start, item.End)).ToArray());
-
-            bool savedScript = IsScriptPath(LocalPath(source.Uri));
-            return savedScript ? (source, function, function is null ? ExternalCallAt(source, offset) : null, null) :
-                (source, null, null, function is { } known
-                    ? LocalReferences(source, known.Name, value.Context.IncludeDeclaration).ToArray() : null);
+            return function is null
+                ? (source, null, ExternalCallAt(source, offset), UndeclaredCallAt(source, offset), null)
+                : (source, function, null, null, null);
         }, cancellationToken);
-        if (immediate is not null || (local is null && external is null))
+        if (immediate is not null || (local is null && external is null && command is null))
             return immediate;
 
-        return await WithDependenciesAsync<Location[]?>(source, async (scope, token) =>
+        HashSet<string>? targets = local is not null ? [source.Uri] : null;
+        string? name = local?.Name;
+        NavigationDocument? dependency = null;
+        if (targets is null && external is not null && await WithDependenciesAsync(source, async (scope, token) =>
+            await ResolveImportedFunctionAsync(scope, source, external, token), cancellationToken) is { } imported)
         {
-            var target = local is { } declaration
-                ? (Document: source, Declaration: declaration)
-                : await ResolveImportedFunctionAsync(scope, source, external!, token);
-            if (target is not { } resolved || LocalPath(resolved.Document.Uri) is not { } targetPath)
+            dependency = imported.Document;
+            targets = [dependency.Uri];
+            name = imported.Declaration.Name;
+        }
+
+        var files = await GetWorkspaceFilesAsync(value.WorkDoneToken, cancellationToken);
+        if (dependency is not null && !files.Any(file => file.Uri == dependency.Uri))
+            files = [WorkspaceFile.Create(dependency.Uri, null, dependency.Snapshot, dependency.Analysis), .. files];
+        EnsureCurrent(source);
+        if (targets is null && command is not null)
+        {
+            name = command.Name;
+            targets = DeclaringFiles(files, source.Uri, name);
+            if (targets.Count == 0)
                 return null;
-
-            var name = resolved.Declaration.Name;
-            var locations = LocalReferences(resolved.Document, name, value.Context.IncludeDeclaration).ToList();
-            foreach (var (uri, snapshot) in scope.Open)
-            {
-                if (locations.Count >= WorkspaceSymbolIndex.MaxResults)
-                    break;
-                if (uri == resolved.Document.Uri || !IsScriptPath(LocalPath(uri)) ||
-                    !snapshot.Text.Contains("PSScriptRoot", StringComparison.OrdinalIgnoreCase) ||
-                    !snapshot.Text.Contains(name, StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                var consumer = uri == source.Uri ? source : await AnalyzeNavigationDocumentAsync(uri, snapshot, token);
-                if (consumer.Analysis is not { Diagnostics.Length: 0, ExternalCalls: { } calls })
-                    continue;
-                foreach (var call in calls)
-                {
-                    if (!StringComparer.OrdinalIgnoreCase.Equals(call.Name, name) ||
-                        !Imports(scope, consumer, call).Any(import => import is { } file &&
-                            WorkspaceSymbolIndex.PathComparer.Equals(file.Path, targetPath)))
-                        continue;
-                    if (await ResolveImportedFunctionAsync(scope, consumer, call, token) is { } match &&
-                        WorkspaceSymbolIndex.PathComparer.Equals(LocalPath(match.Document.Uri), targetPath))
-                        locations.Add(consumer.Location(call.Start, call.End));
-                    if (locations.Count >= WorkspaceSymbolIndex.MaxResults)
-                        break;
-                }
-            }
-            return locations.ToArray();
-        }, cancellationToken);
+        }
+        return targets is null || name is null ? null :
+            FunctionReferences(files, source, name, targets, value.Context.IncludeDeclaration)
+                .Select(static reference => reference.Location).ToArray();
     }
 
     private async Task<NavigationDocument> AnalyzeNavigationDocumentAsync(string uri, TextSnapshot snapshot, CancellationToken token)

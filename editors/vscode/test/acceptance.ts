@@ -647,28 +647,67 @@ suite("PowerShell in VS Code", () => {
     }
   });
 
-  test("opens the first local PowerShell call from a code lens", async () => {
+  test("counts PowerShell function references in a code lens and opens the references peek", async () => {
     const document = await workspace.openTextDocument({
       language: "powershell",
       content: "function Get-LensValue {}\nfunction Invoke-Wrapper { GET-LENSVALUE }\nget-lensvalue\n",
     });
-    const editor = await window.showTextDocument(document);
+    await window.showTextDocument(document);
     try {
       let lens: CodeLens | undefined;
       await eventually(async () => {
-        const lenses = await commands.executeCommand<CodeLens[]>("vscode.executeCodeLensProvider", document.uri);
-        lens = lenses.find(item => item.command?.command === "pow.showFirstCall");
+        const lenses = await commands.executeCommand<CodeLens[]>("vscode.executeCodeLensProvider", document.uri, 10);
+        lens = lenses.find(item => item.range.start.line === 0 && item.command?.title === "2 references");
         return lens !== undefined;
-      }, "The editor did not register the PowerShell code lens");
-      assert.equal(lens?.range.start.line, 0);
+      }, "The editor did not resolve the PowerShell reference code lens");
       const command = lens?.command;
-      assert.equal(command?.title, "Go to first of 2 local calls");
-      assert.ok(command.tooltip && command.tooltip !== command.title);
+      assert.equal(command?.command, "editor.action.showReferences");
+      const [uri, position, locations] = command.arguments as [Uri, Position, Location[]];
+      assert.equal(uri.toString(), document.uri.toString());
+      assert.ok(position instanceof Position);
+      assert.deepEqual(locations.map(location => location.range.start.line).sort(), [1, 2]);
       await commands.executeCommand(command.command, ...(command.arguments ?? []));
-      const start = new Position(1, document.lineAt(1).text.indexOf("GET-LENSVALUE"));
-      assert.ok(editor.selection.isEqual(new Range(start, start.translate(0, "GET-LENSVALUE".length))));
     } finally {
       await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+      await commands.executeCommand("workbench.action.closeAllEditors");
+    }
+  });
+
+  test("opens a function declared in another workspace file and counts its callers", async () => {
+    const root = workspace.workspaceFolders?.[0]?.uri;
+    assert.ok(root);
+    const directory = Uri.joinPath(root, `cross-file-${randomUUID()}`);
+    const library = Uri.joinPath(directory, "library.psm1");
+    const caller = Uri.joinPath(directory, "caller.ps1");
+    try {
+      await workspace.fs.createDirectory(directory);
+      await writeFile(library.fsPath, "function Get-CrossFileValue { 'from library' }\n");
+      await writeFile(caller.fsPath, "Get-CrossFileValue\n");
+      await window.showTextDocument(await workspace.openTextDocument(caller));
+      let definitions: Location[] = [];
+      await eventually(async () => {
+        definitions = await commands.executeCommand<Location[]>("vscode.executeDefinitionProvider", caller, new Position(0, 3));
+        return definitions.length === 1;
+      }, "The editor did not find the workspace PowerShell function");
+      assert.equal(definitions[0].uri.toString(), library.toString());
+      assert.ok(definitions[0].range.isEqual(new Range(0, 9, 0, 27)));
+      await commands.executeCommand("vscode.open", definitions[0].uri, { selection: definitions[0].range });
+      assert.equal(window.activeTextEditor?.document.uri.toString(), library.toString());
+
+      let lens: CodeLens | undefined;
+      await eventually(async () => {
+        const lenses = await commands.executeCommand<CodeLens[]>("vscode.executeCodeLensProvider", library, 10);
+        lens = lenses.find(item => item.command?.title === "1 reference");
+        return lens !== undefined;
+      }, "The editor did not count the workspace PowerShell caller");
+      assert.equal(lens?.command?.command, "editor.action.showReferences");
+      const [, , locations] = lens.command.arguments as [Uri, Position, Location[]];
+      assert.equal(locations.length, 1);
+      assert.equal(locations[0].uri.toString(), caller.toString());
+      assert.ok(locations[0].range.isEqual(new Range(0, 0, 0, 18)));
+    } finally {
+      await commands.executeCommand("workbench.action.closeAllEditors");
+      await rm(directory.fsPath, { recursive: true, force: true });
     }
   });
 
