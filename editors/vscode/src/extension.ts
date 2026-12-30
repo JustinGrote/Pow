@@ -3,6 +3,7 @@ import { stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { commands, debug, DebugAdapterExecutable, extensions, Position, RelativePattern, Uri, window, workspace, WorkspaceEdit, type ExtensionContext, type FileSystemWatcher, type Terminal, type TextEditor } from "vscode";
 import type { LanguageClient } from "vscode-languageclient/node";
+import { disposeEditorStatus, editorRequestFeature, registerEditorRequests } from "./editorRequests.js";
 import { matchesOpenDocumentVersions } from "./fileRename.js";
 import { registerPowerShellRuntime } from "./powerShellRuntime.js";
 
@@ -146,6 +147,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
   context.subscriptions.push(window.onDidCloseTerminal(terminal => {
     if (session?.terminal === terminal) {
       session = undefined;
+      disposeEditorStatus();
       updateSession();
     }
   }));
@@ -294,6 +296,8 @@ async function startLanguageClient(context: ExtensionContext, env: NodeJS.Proces
         },
       },
     );
+    pending.registerFeature(editorRequestFeature);
+    registerEditorRequests(pending, editorSession => workspace.isTrusted && session?.editorPipe === editorSession);
     try {
       pending.onNotification("powershell/runspaceTimeout", ({ message }: { message: string }) => {
         window.setStatusBarMessage(`$(warning) ${message}`, 10_000);

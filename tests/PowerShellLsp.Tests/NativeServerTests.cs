@@ -2059,7 +2059,8 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             string[]? completionItemDefaults = null, string[]? completionResolveProperties = null,
             bool? completionApplyKindSupport = null, bool? markupMessageSupport = null, object? signatureHelp = null,
             bool workDoneProgress = false, object? initializationOptions = null, bool semanticTokensRefresh = false,
-            bool diagnosticsRefresh = false, string[]? positionEncodings = null, bool snippetEdits = false)
+            bool diagnosticsRefresh = false, string[]? positionEncodings = null, bool snippetEdits = false,
+            bool editorRequests = false, bool applyEdit = false)
         {
             object? completionList = completionApplyKindSupport is { } support
                 ? new { itemDefaults = completionItemDefaults, applyKindSupport = support }
@@ -2083,9 +2084,10 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
                 capabilities = new
                 {
                     general = positionEncodings is null ? null : new { positionEncodings },
+                    experimental = editorRequests ? new { powershellEditorRequests = true } : null,
                     textDocument, workspace = new
                     {
-                        workspaceFolders = true, workspaceEdit = new { documentChanges = true, snippetEditSupport = snippetEdits },
+                        workspaceFolders = true, workspaceEdit = new { documentChanges = true, snippetEditSupport = snippetEdits }, applyEdit,
                         semanticTokens = semanticTokensRefresh ? new { refreshSupport = true } : null,
                         diagnostics = diagnosticsRefresh ? new { refreshSupport = true } : null,
                     },
@@ -2196,7 +2198,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             }
         }
 
-        private async Task SendFrameAsync<T>(T message)
+        internal async Task SendFrameAsync<T>(T message)
         {
             var body = JsonSerializer.SerializeToUtf8Bytes(message);
             var stream = process.StandardInput.BaseStream;

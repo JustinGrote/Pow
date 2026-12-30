@@ -117,10 +117,8 @@ public sealed class StartTerminalSessionCommand : PSCmdlet
         ArgumentNullException.ThrowIfNull(secret);
         if (!string.IsNullOrEmpty(editorPipe) && !string.IsNullOrEmpty(editorToken))
         {
-            var editor = new PSObject();
-            editor.Properties.Add(new PSNoteProperty("Workspace",
-                new TerminalEditorWorkspace(SessionState, new TerminalEditorClient(editorPipe, editorToken))));
-            SessionState.PSVariable.Set("global:psEditor", editor);
+            SessionState.PSVariable.Set("global:psEditor",
+                new Pow.Editor.EditorObject(SessionState, new TerminalEditorClient(editorPipe, editorToken)));
         }
 
         var runspace = Runspace.DefaultRunspace ??
@@ -147,28 +145,5 @@ public sealed class StartTerminalSessionCommand : PSCmdlet
         Environment.SetEnvironmentVariable("POW_SESSION_SECRET", null);
         Environment.SetEnvironmentVariable("POW_EDITOR_PIPE", null);
         Environment.SetEnvironmentVariable("POW_EDITOR_TOKEN", null);
-    }
-
-    private sealed class TerminalEditorWorkspace(SessionState sessionState, TerminalEditorClient editor)
-    {
-        public void OpenFile(string path)
-        {
-            if (string.IsNullOrEmpty(path))
-                throw new ArgumentException("OpenFile requires a local filesystem path.", nameof(path));
-            ProviderInfo? provider;
-            PSDriveInfo? drive;
-            string literalPath;
-            try
-            {
-                literalPath = sessionState.Path.GetUnresolvedProviderPathFromPSPath(path, out provider, out drive);
-            }
-            catch (Exception ex) when (ex is SessionStateException or ArgumentException)
-            {
-                throw new ArgumentException($"OpenFile could not resolve '{path}' as a local filesystem path: {ex.Message}", ex);
-            }
-            if (provider.Name != "FileSystem")
-                throw new ArgumentException("OpenFile requires a local filesystem path.", nameof(path));
-            editor.OpenFile(literalPath);
-        }
     }
 }

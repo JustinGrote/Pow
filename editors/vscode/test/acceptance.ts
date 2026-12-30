@@ -1557,11 +1557,13 @@ suite("PowerShell in VS Code", () => {
     }
   });
 
-  test("opens a literal relative file from the shared terminal with psEditor", async () => {
+  test("opens files, edits the active editor, and shows messages from the shared terminal with psEditor", async () => {
+    const showInformationMessage = window.showInformationMessage;
     const configuration = workspace.getConfiguration("pow");
     const previous = configuration.inspect<boolean>("loadTerminalProfiles")?.globalValue;
     const directory = await mkdtemp(join(tmpdir(), "pow-pseditor-"));
     const file = Uri.file(join(directory, "open[example].txt"));
+    const script = Uri.file(join(directory, "edit[example].ps1"));
     const ready = join(directory, "ready");
     const opened = join(directory, "open-result");
     let terminal: Terminal | undefined;
@@ -1609,9 +1611,38 @@ suite("PowerShell in VS Code", () => {
         await eventually(() => existsSync(errorReport), `$psEditor did not report the failed file open: ${path}`);
         assert.match(await readFile(errorReport, "utf8"), message);
       }
+
+      await writeFile(script.fsPath, "Get-Item\n");
+      const document = await workspace.openTextDocument(script);
+      await window.showTextDocument(document);
+      const messages: string[] = [];
+      // Development extensions share the test's VS Code API object; installed extensions do not.
+      if (!process.env.POW_TEST_VSIX) {
+        Object.defineProperty(window, "showInformationMessage", {
+          value: (message: string, ...items: never[]) => {
+            messages.push(message);
+            return showInformationMessage(message, ...items);
+          },
+        });
+      }
+      const edited = join(directory, "edit-result");
+      terminal.sendText("try { $context = $psEditor.GetEditorContext(); $context.CurrentFile.InsertText('x'); " +
+        "$psEditor.Window.ShowInformationMessage('Inserted from PowerShell'); " +
+        "$problem = \"$($context.CurrentFile.Language)|$($context.CursorPosition)\" } " +
+        "catch { $problem = $_.Exception.Message }; " +
+        `[IO.File]::WriteAllText(${quote(edited)}, $problem)`);
+      await eventually(() => existsSync(edited), "The terminal did not finish its $psEditor edit");
+      assert.equal(await readFile(edited, "utf8"), "powershell|1:1");
+      await eventually(() => document.getText() === "xGet-Item\n",
+        `$psEditor did not edit the active editor: ${JSON.stringify(document.getText())}`);
+      if (!process.env.POW_TEST_VSIX) {
+        await eventually(() => messages.includes("Inserted from PowerShell"), "$psEditor did not show its message");
+      }
     } finally {
+      Object.defineProperty(window, "showInformationMessage", { value: showInformationMessage });
       terminal?.dispose();
       await configuration.update("loadTerminalProfiles", previous, true);
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
       await commands.executeCommand("workbench.action.closeActiveEditor");
       await rm(directory, { recursive: true, force: true });
     }
