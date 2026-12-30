@@ -81,6 +81,10 @@ internal sealed class SpecterConfiguration(string? configuredPath, string[] root
 
     private static string ReadConfiguration(string file)
     {
+        // Opening a FIFO blocks forever; it and other special files report no length, so don't open them.
+        var info = new FileInfo(file);
+        if (((info.ResolveLinkTarget(true) as FileInfo) ?? info).Length == 0)
+            return "";
         using var reader = new StreamReader(file);
         var buffer = new char[AnalysisProtocol.MaximumTextLength + 1];
         int length = reader.ReadBlock(buffer, 0, buffer.Length);

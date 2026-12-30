@@ -114,6 +114,9 @@ internal sealed partial class LanguageServer
             lock (documents)
             {
                 token.ThrowIfCancellationRequested();
+                // A configuration change can replace the rule task while this scan waits for it.
+                if (snapshot.Rules != rules)
+                    throw ObsoleteWorkspaceDiagnostics();
                 AddReport(path, uri, snapshot.Version, GetDocumentDiagnosticReport(snapshot, result, findings));
             }
         }

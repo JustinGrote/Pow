@@ -49,7 +49,9 @@ internal sealed class SpecterSettings
         editor = options?.EditorConfig ?? new(StringComparer.OrdinalIgnoreCase);
     }
 
-    internal bool BuiltinsDisabled => settings.GetValue("BuiltinRulePreference", StringComparison.OrdinalIgnoreCase)?.Value<string>() == "none";
+    internal bool BuiltinsDisabled => string.Equals(
+        settings.GetValue("BuiltinRulePreference", StringComparison.OrdinalIgnoreCase)?.Value<string>(), "none",
+        StringComparison.OrdinalIgnoreCase);
     internal string[] RulePaths => settings.GetValue("RulePaths", StringComparison.OrdinalIgnoreCase)?.ToObject<string[]>() ?? [];
     internal PlatformContext Platforms => new(
         Specter.Configuration.Json.JsonScriptAnalyzerConfiguration.FromString(settings.ToString()).TargetPlatforms);

@@ -238,6 +238,30 @@ public sealed partial class NativeServerTests
     }
 
     [Fact]
+    public async Task SpecialConfigurationFilesDoNotBlockAndRulePreferenceIgnoresCase()
+    {
+        var directory = Directory.CreateTempSubdirectory("pow-specter-special-");
+        try
+        {
+            string uri = new Uri(Path.Combine(directory.FullName, "example.ps1")).AbsoluteUri;
+            if (!OperatingSystem.IsWindows())
+            {
+                using var mkfifo = System.Diagnostics.Process.Start("mkfifo", [Path.Combine(directory.FullName, ".editorconfig")]);
+                await mkfifo.WaitForExitAsync();
+                Assert.Equal(0, mkfifo.ExitCode);
+            }
+            await File.WriteAllTextAsync(Path.Combine(directory.FullName, "specter.psd1"), "@{ BuiltinRulePreference = 'None' }");
+            await using var server = new NativeServer();
+            await server.InitializeAsync(rootUri: new Uri(directory.FullName).AbsoluteUri);
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri, version = 1, languageId = "powershell", text = "gci\n" } });
+            Assert.Empty(await SpecterDiagnosticsAsync(server, uri));
+            await server.ShutdownAsync();
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
     public async Task OverlappingCorrectionsRespectDisjointFormattingRanges()
     {
         const string text = "if($true){# comment\n$x=1\n}\nforeach($x in 1,2){\n$x|%{$_}\n}\n";
