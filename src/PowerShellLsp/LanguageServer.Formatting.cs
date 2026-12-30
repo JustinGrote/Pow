@@ -98,9 +98,13 @@ internal sealed partial class LanguageServer
         try
         {
             string? path;
+            string? preset;
             lock (documents)
+            {
                 path = documents.FirstOrDefault(item => ReferenceEquals(item.Value, snapshot)).Key is { } uri ? LocalPath(uri) : null;
-            arguments = arguments with { Path = path, Configuration = CaptureSpecterConfiguration().ForFile(path) };
+                preset = formattingPreset;
+            }
+            arguments = arguments with { Path = path, Configuration = CaptureSpecterConfiguration().ForFile(path), Preset = preset };
             var response = await worker.ExchangeAsync(
                 (stream, token) => AnalysisProtocol.SendFormattingRequestAsync(stream, snapshot.Text, arguments, token),
                 AnalysisProtocol.ReceiveFormattingResponseAsync, waiting.Token);

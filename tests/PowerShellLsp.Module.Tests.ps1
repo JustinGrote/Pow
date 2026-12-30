@@ -267,6 +267,39 @@ Describe 'PowerShell AST analysis' {
             }
             $formatted | Should -BeExactly "if (`$true) {`n  `$value = 1`n}`n"
         }
+
+        It 'applies the <Expected> preset with configuration over the editor fallback' -ForEach @(
+            @{ Configuration = $null; Fallback = 'otbs'; Expected = 'OTBS' }
+            @{ Configuration = '{"Preset":"Allman"}'; Fallback = 'OTBS'; Expected = 'Allman' }
+            @{ Configuration = "@{ Preset = 'stroustrup' }"; Psd = $true; Fallback = 'Allman'; Expected = 'Stroustrup' }
+            @{ Configuration = '{"Preset":"Allman","Rules":{"PS/PlaceOpenBrace":{"OnSameLine":true}}}'; Fallback = $null; Expected = 'Stroustrup' }
+        ) {
+            $script = "if (`$true)`n{`n`$value = 1`n}`nelse {`n`$value = 2`n}`n"
+            $specter = if ($Configuration) { [PowerShellLsp.Worker.SpecterOptions]::new($Configuration, [bool]$Psd, $null, $null) }
+            $options = [PowerShellLsp.Worker.FormatOptions]::new(4, $true, $null, $false, $null, $specter, $Fallback)
+            $result = [Pow.Module.RuleAnalysis]::FormatBuiltin($script, $options)
+
+            $result.Error | Should -BeNullOrEmpty
+            $formatted = $script
+            foreach ($edit in @($result.Edits | Sort-Object Start -Descending)) {
+                $formatted = $formatted.Remove($edit.Start, $edit.End - $edit.Start).Insert($edit.Start, $edit.NewText)
+            }
+            $formatted | Should -BeExactly @{
+                OTBS       = "if (`$true) {`n    `$value = 1`n} else {`n    `$value = 2`n}`n"
+                Allman     = "if (`$true)`n{`n    `$value = 1`n}`nelse`n{`n    `$value = 2`n}`n"
+                Stroustrup = "if (`$true) {`n    `$value = 1`n}`nelse {`n    `$value = 2`n}`n"
+            }[$Expected]
+        }
+
+        It 'reports an invalid preset <Configuration> instead of using the editor fallback' -ForEach @(
+            @{ Configuration = '{"Preset":"Banner"}' }
+            @{ Configuration = '{"Preset":""}' }
+            @{ Configuration = '{"Preset":null}' }
+        ) {
+            $specter = [PowerShellLsp.Worker.SpecterOptions]::new($Configuration, $false, $null, $null)
+            $options = [PowerShellLsp.Worker.FormatOptions]::new(4, $true, $null, $false, $null, $specter, 'OTBS')
+            [Pow.Module.RuleAnalysis]::FormatBuiltin("if (`$true) {}`n", $options).Error | Should -Not -BeNullOrEmpty
+        }
     }
 
     It 'finds nested function definitions but not function text in a here-string' {

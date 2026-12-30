@@ -84,7 +84,7 @@ public static class RuleAnalysis
 
     private static (ScriptAnalyzer Analyzer, string[] SkippedRules) CreateFormattingAnalyzer(FormatOptions options, string? onlyRule = null)
     {
-        var settings = new SpecterSettings(options.Configuration);
+        var settings = new SpecterSettings(options.Configuration, options.Preset);
         var configuration = new Dictionary<string, IRuleConfiguration?>(
             Specter.Rules.Builtin.Default.RuleConfiguration, StringComparer.OrdinalIgnoreCase);
         var skippedRules = new List<string>();

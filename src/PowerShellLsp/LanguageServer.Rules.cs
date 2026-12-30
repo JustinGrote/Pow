@@ -8,6 +8,8 @@ internal sealed partial class LanguageServer
     // Null disables runspace rules. Only a trusted client enables them.
     private RunspaceRules? runspaceRules;
     private string? specterConfigurationPath;
+    // Formatting only; a Preset in the Specter configuration takes precedence in the worker.
+    private string? formattingPreset;
 
     private SpecterConfiguration CaptureSpecterConfiguration()
     {
@@ -17,8 +19,17 @@ internal sealed partial class LanguageServer
 
     private void ApplySpecterSetting(System.Text.Json.JsonElement settings)
     {
-        if (settings.ValueKind != System.Text.Json.JsonValueKind.Object ||
-            !settings.TryGetProperty("specterConfigurationPath", out var value))
+        if (settings.ValueKind != System.Text.Json.JsonValueKind.Object)
+            return;
+        if (settings.TryGetProperty("formattingPreset", out var preset))
+        {
+            if (preset.ValueKind is not (System.Text.Json.JsonValueKind.String or System.Text.Json.JsonValueKind.Null) ||
+                preset.GetString() is { Length: > 0 } name && !FormattingPresets.Contains(name))
+                throw new LocalRpcException("Formatting preset must be OTBS, Allman, Stroustrup, or empty.") { ErrorCode = -32602 };
+            lock (documents)
+                formattingPreset = preset.GetString() is { Length: > 0 } selected ? selected : null;
+        }
+        if (!settings.TryGetProperty("specterConfigurationPath", out var value))
             return;
         if (value.ValueKind is not (System.Text.Json.JsonValueKind.String or System.Text.Json.JsonValueKind.Null))
             throw new LocalRpcException("Specter configuration path must be a string.") { ErrorCode = -32602 };
@@ -44,6 +55,8 @@ internal sealed partial class LanguageServer
                 _ = RefreshDiagnosticsAsync();
         }
     }
+
+    private static readonly HashSet<string> FormattingPresets = new(StringComparer.OrdinalIgnoreCase) { "OTBS", "Allman", "Stroustrup" };
 
     // Changed is canceled when the settings change, so queued worker requests for old settings drop out.
     private sealed record RunspaceRules(string[] Paths, CancellationTokenSource Changed);
