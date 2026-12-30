@@ -42,7 +42,13 @@ namespace Specter.Configuration
         CommonConfiguration Common { get; }
     }
 
-    public abstract class LazyConvertedRuleConfiguration<TConfiguration> : IRuleConfiguration
+    /// <summary>A configuration converted to a rule's own type when the rule is constructed.</summary>
+    public interface ILazyRuleConfiguration : IRuleConfiguration
+    {
+        IRuleConfiguration? AsTypedConfiguration(Type configurationType);
+    }
+
+    public abstract class LazyConvertedRuleConfiguration<TConfiguration> : ILazyRuleConfiguration
     {
         private readonly TConfiguration _configurationObject;
 

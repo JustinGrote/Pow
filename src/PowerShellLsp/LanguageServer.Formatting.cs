@@ -97,6 +97,10 @@ internal sealed partial class LanguageServer
         using var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, obsolete);
         try
         {
+            string? path;
+            lock (documents)
+                path = documents.FirstOrDefault(item => ReferenceEquals(item.Value, snapshot)).Key is { } uri ? LocalPath(uri) : null;
+            arguments = arguments with { Path = path, Configuration = CaptureSpecterConfiguration().ForFile(path) };
             var response = await worker.ExchangeAsync(
                 (stream, token) => AnalysisProtocol.SendFormattingRequestAsync(stream, snapshot.Text, arguments, token),
                 AnalysisProtocol.ReceiveFormattingResponseAsync, waiting.Token);

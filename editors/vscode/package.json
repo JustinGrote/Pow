@@ -26,6 +26,11 @@
         "category": "Pow"
       },
       {
+        "command": "pow.newSpecterConfiguration",
+        "title": "New Specter Configuration",
+        "category": "Pow"
+      },
+      {
         "command": "pow.openSession",
         "title": "Pow: Open Shared Terminal",
         "enablement": "isWorkspaceTrusted"
@@ -34,6 +39,12 @@
     "configuration": {
       "title": "Pow",
       "properties": {
+        "pow.specter.configurationPath": {
+          "type": "string",
+          "default": "",
+          "scope": "window",
+          "description": "Path to a Specter .json or .psd1 configuration. Relative paths resolve against each workspace folder. When empty, discover specter.json (preferred) or specter.psd1 in each workspace root. Configuration is reread for each formatting or analysis operation."
+        },
         "pow.workspaceDiagnostics": {
           "type": "boolean",
           "default": true,

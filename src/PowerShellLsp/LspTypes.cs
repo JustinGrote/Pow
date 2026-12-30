@@ -40,7 +40,7 @@ internal sealed record WorkspaceClientCapabilities(WorkspaceEditClientCapabiliti
     FileOperationsClientCapabilities? FileOperations, WorkspaceDiagnosticClientCapabilities? Diagnostics,
     SemanticTokensWorkspaceClientCapabilities? SemanticTokens);
 internal sealed record SemanticTokensWorkspaceClientCapabilities(bool RefreshSupport);
-internal sealed record WorkspaceDiagnosticClientCapabilities;
+internal sealed record WorkspaceDiagnosticClientCapabilities(bool RefreshSupport);
 internal sealed record FileOperationsClientCapabilities(bool WillRename);
 internal sealed record WorkspaceEditClientCapabilities(bool DocumentChanges, bool SnippetEditSupport = false);
 internal sealed record InitializedParams;
