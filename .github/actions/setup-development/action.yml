@@ -25,7 +25,7 @@ runs:
       with:
         version: 7.7.1
     - name: ⚡ Install PowerShell Modules
-      uses: JustinGrote/ModuleFast-action@v1
+      uses: JustinGrote/ModuleFast-action@v1.0.1
       with:
         specification: |
           Pester=6.3.0
