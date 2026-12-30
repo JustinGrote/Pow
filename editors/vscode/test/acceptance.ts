@@ -1588,6 +1588,47 @@ suite("PowerShell in VS Code", () => {
     }
   });
 
+  test("runs the current line and a multiline selection in a newly opened shared terminal", async function () {
+    this.timeout(60_000);
+    const configuration = workspace.getConfiguration("pow");
+    const previous = configuration.inspect<boolean>("loadTerminalProfiles")?.globalValue;
+    let terminal: Terminal | undefined;
+    try {
+      await configuration.update("loadTerminalProfiles", false, true);
+      assert.ok(!window.terminals.some(candidate => candidate.name === "Pow"), "A shared terminal was already open");
+      const document = await workspace.openTextDocument({
+        language: "powershell",
+        content: "$runSelectionProbe = 42\nif ($false) {\n  $runSelectionIf = 1\n}\nelse {\n  $runSelectionElse = 1\n}\n",
+      });
+      const editor = await window.showTextDocument(document);
+      editor.selection = new Selection(0, 5, 0, 5);
+      await commands.executeCommand("pow.runSelection");
+      terminal = window.terminals.find(candidate => candidate.name === "Pow");
+      assert.ok(terminal, "Run Selection did not open the shared terminal");
+      assert.equal(window.activeTextEditor?.document, document);
+
+      // Complete in other buffers so that neither the script's assignments nor an earlier result can be suggested.
+      const complete = async (prefix: string) => (await commands.executeCommand<CompletionList | undefined>(
+        "vscode.executeCompletionItemProvider",
+        (await workspace.openTextDocument({ language: "powershell", content: prefix })).uri, new Position(0, prefix.length),
+      ))?.items.filter(item => item.detail === "PowerShell session")
+        .map(item => String(item.insertText ?? (typeof item.label === "string" ? item.label : item.label.label))) ?? [];
+      await eventually(async () => (await complete("$runSelectionP")).includes("$runSelectionProbe"),
+        "The selected line did not run in the shared terminal", 20_000);
+
+      // An else on its own line fails if each line runs separately at the prompt.
+      editor.selection = new Selection(1, 0, 6, 1);
+      await commands.executeCommand("pow.runSelection");
+      assert.equal(window.terminals.filter(candidate => candidate.name === "Pow").length, 1);
+      await eventually(async () => (await complete("$runSelectionE")).includes("$runSelectionElse"),
+        "The multiline selection did not run in the shared terminal", 15_000);
+    } finally {
+      terminal?.dispose();
+      await configuration.update("loadTerminalProfiles", previous, true);
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
   test("attaches to the owned terminal, replaces breakpoints, and detaches without stopping the script", async () => {
     const configuration = workspace.getConfiguration("pow");
     const previous = configuration.inspect<boolean>("loadTerminalProfiles")?.globalValue;
