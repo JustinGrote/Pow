@@ -7,7 +7,7 @@
   "private": true,
   "engines": { "vscode": "^1.105.0" },
   "categories": ["Programming Languages"],
-  "files": ["dist", "server", "README.md"],
+  "files": ["dist", "server", "snippets", "README.md"],
   "main": "./dist/extension.cjs",
   "activationEvents": ["onLanguage:powershell", "onDebugResolve:pow"],
   "capabilities": {
@@ -120,6 +120,7 @@
       }
     ],
     "breakpoints": [{ "language": "powershell" }],
+    "snippets": [{ "language": "powershell", "path": "./snippets/powershell.json" }],
     "languages": [
       {
         "id": "powershell",
