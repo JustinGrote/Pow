@@ -244,6 +244,144 @@ Start-TerminalSession
     }
 }
 
+Describe 'PowerShell terminal $psEditor' {
+    It 'maps the PSES-shaped object model to editor requests' {
+        $protocol = Join-Path $module 'lib/WorkerProtocol.dll'
+        Add-Type -ReferencedAssemblies $protocol, 'System.IO.Pipes', 'System.Collections.Concurrent', 'System.Threading', 'System.Runtime', 'System.Memory' -CompilerOptions '/nowarn:CS1701' -TypeDefinition @'
+using System.Collections.Concurrent;
+using System.IO.Pipes;
+using System.Threading;
+using System.Threading.Tasks;
+using PowerShellLsp.Worker;
+public sealed class PowFakeEditor {
+    public readonly ConcurrentQueue<EditorRequest> Requests = new ConcurrentQueue<EditorRequest>();
+    public PowFakeEditor(string name, CancellationToken token) { Listening = Listen(name, token); }
+    public Task Listening { get; }
+    private async Task Listen(string name, CancellationToken token) {
+        using var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        while (!token.IsCancellationRequested) {
+            await pipe.WaitForConnectionAsync(token);
+            var request = await EditorProtocol.ReceiveRequestAsync(pipe, token);
+            Requests.Enqueue(request);
+            var context = new EditorContext("file:///work/a.ps1", "/work/a.ps1", "powershell", 7, "Get-Item\r\nab\ud83d\ude00c",
+                new EditorRange(new EditorPosition(1, 1), new EditorPosition(1, 4)), new EditorPosition(1, 4));
+            var reply = request.Kind switch {
+                EditorRequestKind.GetEditorContext => new EditorReply(EditorProtocol.Version, EditorStatus.Succeeded, context),
+                EditorRequestKind.GetWorkspacePaths => new EditorReply(EditorProtocol.Version, EditorStatus.Succeeded, Paths: new[] { "/work" }),
+                EditorRequestKind.SetStatusBarMessage => new EditorReply(EditorProtocol.Version, EditorStatus.Unsupported),
+                EditorRequestKind.SetSelection => new EditorReply(EditorProtocol.Version, EditorStatus.DocumentChanged),
+                _ => new EditorReply(EditorProtocol.Version, EditorStatus.Succeeded),
+            };
+            await EditorProtocol.SendAsync(pipe, reply, token);
+            pipe.Disconnect();
+        }
+    }
+}
+'@
+        $name = 'pow-e-' + [guid]::NewGuid().ToString('N')
+        $token = [Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
+        $cancel = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(60))
+        $editor = [PowFakeEditor]::new($name, $cancel.Token)
+        $directory = [IO.Directory]::CreateDirectory((Join-Path $TestDrive 'pseditor'))
+        $start = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+        $command = @'
+Import-Module $env:POW_TEST_MODULE
+Start-TerminalSession
+$context = $psEditor.GetEditorContext()
+$file = $context.CurrentFile
+[ordered]@{
+    Type = $psEditor.GetType().FullName
+    Path = $file.Path
+    Language = $file.Language
+    WorkspacePath = $file.WorkspacePath
+    WorkspaceRoot = $psEditor.Workspace.Path
+    Selected = "$($context.SelectedRange)"
+    Cursor = "$($context.CursorPosition)"
+    SelectedText = $file.GetText($context.SelectedRange)
+    Lines = $file.GetTextLines()
+    Ast = $file.Ast.EndBlock.Statements.Count
+} | ConvertTo-Json -Compress
+$file.InsertText('x')
+$file.InsertText('y', 1, 9)
+$psEditor.Window.ShowWarningMessage('careful')
+$psEditor.Workspace.NewFile('new')
+$psEditor.Workspace.CloseFile('untitled:Untitled-1')
+$psEditor.Workspace.SaveFile('./[a].ps1', './b.ps1')
+foreach ($call in { $psEditor.Window.SetStatusBarMessage('busy', 10) }, { $context.SetSelection(1, 1, 1, 2) },
+        { $psEditor.Workspace.CloseFile('Env:PATH') }, { $file.InsertText('z', 0, 1) }) {
+    try { & $call; 'unexpected success' } catch {
+        $problem = if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_.Exception }
+        $problem.GetType().Name + ': ' + $problem.Message
+    }
+}
+'@
+        foreach ($argument in '-NoProfile', '-Command', $command) {
+            $start.ArgumentList.Add($argument)
+        }
+        $start.WorkingDirectory = $directory.FullName
+        $start.Environment['POW_TEST_MODULE'] = Join-Path $module 'Pow.psd1'
+        $start.Environment['POW_SESSION_PIPE'] = 'pow-' + [guid]::NewGuid().ToString('N')
+        $start.Environment['POW_SESSION_SECRET'] = [guid]::NewGuid().ToString('N')
+        $start.Environment['POW_EDITOR_PIPE'] = $name
+        $start.Environment['POW_EDITOR_TOKEN'] = [Convert]::ToHexString($token)
+        $start.RedirectStandardError = $true
+        $start.RedirectStandardOutput = $true
+        try {
+            $session = [Diagnostics.Process]::Start($start)
+            $output = $session.StandardOutput.ReadToEndAsync()
+            $session.WaitForExit(30000) | Should -BeTrue
+            $session.StandardError.ReadToEnd() | Should -BeNullOrEmpty
+            $lines = $output.GetAwaiter().GetResult() -split '\r?\n' | Where-Object { $_ }
+            $result = $lines[0] | ConvertFrom-Json
+            $result.Type | Should -Be 'Pow.Editor.EditorObject'
+            $result.Path | Should -Be '/work/a.ps1'
+            $result.Language | Should -Be 'powershell'
+            $result.WorkspacePath | Should -Be 'a.ps1'
+            $result.WorkspaceRoot | Should -Be '/work'
+            $result.Selected | Should -Be '2:2-2:5'
+            $result.Cursor | Should -Be '2:5'
+            $result.SelectedText | Should -Be "b$([char]::ConvertFromUtf32(0x1F600))"
+            $result.Lines | Should -Be @('Get-Item', "ab$([char]::ConvertFromUtf32(0x1F600))c")
+            $result.Ast | Should -Be 2
+            $lines[1] | Should -Match '^NotSupportedException: SetStatusBarMessage is unsupported by this editor'
+            $lines[2] | Should -Match '^InvalidOperationException: .*GetEditorContext'
+            $lines[3] | Should -Match '^ArgumentException: CloseFile requires a local filesystem path'
+            $lines[4] | Should -Match '^ArgumentOutOfRangeException'
+            $lines | Should -Not -Contain 'unexpected success'
+
+            $requests = $editor.Requests.ToArray()
+            $requests | ForEach-Object { [Convert]::ToHexString($_.Token) } | Select-Object -Unique |
+                Should -Be ([Convert]::ToHexString($token))
+            $kinds = $requests.Kind | ForEach-Object ToString
+            $kinds | Should -Be @('GetEditorContext', 'GetWorkspacePaths', 'GetWorkspacePaths', 'InsertText', 'InsertText',
+                'ShowMessage', 'NewFile', 'CloseFile', 'SaveFile', 'SetStatusBarMessage', 'SetSelection')
+            $inserts = $requests | Where-Object Kind -EQ 'InsertText'
+            $inserts[0].Uri | Should -Be 'file:///work/a.ps1'
+            $inserts[0].DocumentVersion | Should -Be 7
+            "$($inserts[0].Range.Start.Line),$($inserts[0].Range.Start.Character),$($inserts[0].Range.End.Character)" |
+                Should -Be '1,1,4'
+            "$($inserts[1].Range.Start.Line),$($inserts[1].Range.Start.Character)" | Should -Be '0,8'
+            $requests[5].Level | Should -Be 'Warning'
+            $requests[5].Text | Should -Be 'careful'
+            $requests[6].Text | Should -Be 'new'
+            $requests[7].Uri | Should -Be 'untitled:Untitled-1'
+            # The child process may report its working directory through a different symbolic link.
+            foreach ($case in @{ Path = $requests[8].Path; Leaf = '[a].ps1' }, @{ Path = $requests[8].Target; Leaf = 'b.ps1' }) {
+                [IO.Path]::IsPathFullyQualified($case.Path) | Should -BeTrue
+                [IO.Path]::GetFileName($case.Path) | Should -Be $case.Leaf
+                [IO.Path]::GetFileName([IO.Path]::GetDirectoryName($case.Path)) | Should -Be $directory.Name
+            }
+            $requests[9].Timeout | Should -Be 10
+        } finally {
+            if ($session -and -not $session.HasExited) {
+                $session.Kill()
+            }
+            $cancel.Cancel()
+        }
+    }
+}
+
 Describe 'PowerShell AST analysis' {
     It 'reports a useful parse error for an incomplete function' {
         $result = Get-PowAnalysis -Text 'function Invoke-Test {'

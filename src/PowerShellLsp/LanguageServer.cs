@@ -8,7 +8,9 @@ using StreamJsonRpc;
 internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCompletionClient isolatedCompletion, PowerShellWorker ruleWorker,
     Func<PublishDiagnosticsParams, Task> publishDiagnostics, Func<JsonElement, WorkDoneProgressValue, Task> sendProgress,
     Func<string, LspRange?, bool, CancellationToken, Task<ShowDocumentResult>> showDocument, TerminalEditorServer terminalEditor,
-    SharedTerminalCompletion sharedTerminal, Func<Task> refreshSemanticTokens, Func<Task> refreshDiagnostics)
+    SharedTerminalCompletion sharedTerminal, Func<Task> refreshSemanticTokens, Func<Task> refreshDiagnostics,
+    Func<string, Dictionary<string, object?>, CancellationToken, Task<JsonElement>> clientRequest,
+    Func<string, Dictionary<string, object?>, Task> clientNotify)
 {
     private const int DefaultTerminalTimeoutSeconds = 5;
     private const int MaxOpenDocuments = 128;
@@ -67,6 +69,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
         includeDiagnosticVersion = value.Capabilities.TextDocument?.PublishDiagnostics?.VersionSupport == true;
         canShowDocuments = value.Capabilities.Window?.ShowDocument?.Support == true;
         codeLenses = value.Capabilities.TextDocument?.CodeLens is not null && canShowDocuments;
+        InitializeTerminalEditor(value.Capabilities);
         bool versionedEdits = value.Capabilities.Workspace?.WorkspaceEdit?.DocumentChanges == true;
         var codeActionOptions = InitializeCodeActions(value.Capabilities, versionedEdits);
         string[] commands = (codeLenses, commentHelpDocumentation) switch
