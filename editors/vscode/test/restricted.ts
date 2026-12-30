@@ -130,7 +130,7 @@ suite("PowerShell in Restricted Mode", () => {
     }
   });
 
-  test("finds and highlights references to local named parameters in Restricted Mode", async () => {
+  test("finds and highlights local parameter uses and named arguments in Restricted Mode", async () => {
     assert.equal(workspace.isTrusted, false);
     const declaration = "function Show-Parameter { param($Name); $Name }";
     const document = await workspace.openTextDocument({
@@ -151,6 +151,7 @@ suite("PowerShell in Restricted Mode", () => {
         reference.uri.toString(), reference.range.start.line, document.getText(reference.range),
       ]), [
         [document.uri.toString(), 0, "$Name"],
+        [document.uri.toString(), 0, "$Name"],
         [document.uri.toString(), 1, "-nAME"],
         [document.uri.toString(), 2, "-Name"],
       ]);
@@ -161,6 +162,7 @@ suite("PowerShell in Restricted Mode", () => {
         highlight.range.start.line, document.getText(highlight.range), highlight.kind,
       ]), [
         [0, "$Name", DocumentHighlightKind.Write],
+        [0, "$Name", DocumentHighlightKind.Read],
         [1, "-nAME", DocumentHighlightKind.Read],
         [2, "-Name", DocumentHighlightKind.Read],
       ]);

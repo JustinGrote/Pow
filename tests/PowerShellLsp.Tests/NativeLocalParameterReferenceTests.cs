@@ -45,25 +45,32 @@ public sealed partial class NativeServerTests
             result.EnumerateArray().Select(item => (item.GetProperty("range").GetRawText(), item.GetProperty("kind").GetInt32()));
 
         int declaration = lines[0].IndexOf("$Name", StringComparison.Ordinal);
+        int body = lines[0].LastIndexOf("$Name", StringComparison.Ordinal);
         int first = lines[1].IndexOf("-nAME", StringComparison.Ordinal);
         int second = lines[2].IndexOf("-Name", StringComparison.Ordinal);
+        int splat = lines[5].IndexOf("-Name", StringComparison.Ordinal);
+        int nested = lines[6].IndexOf("-Name", StringComparison.Ordinal);
         string declarationRange = ExpectedRange(0, declaration, "$Name".Length);
+        string bodyRange = ExpectedRange(0, body, "$Name".Length);
         string firstRange = ExpectedRange(1, first, "-nAME".Length);
         string secondRange = ExpectedRange(2, second, "-Name".Length);
-        Assert.Equal([declarationRange, firstRange, secondRange], LocationRanges(await References(1, first, true)));
-        Assert.Equal([firstRange, secondRange], LocationRanges(await References(0, declaration + 1, false)));
-        Assert.Equal([(declarationRange, 3), (firstRange, 2), (secondRange, 2)],
+        string splatRange = ExpectedRange(5, splat, "-Name".Length);
+        string nestedRange = ExpectedRange(6, nested, "-Name".Length);
+        // Body uses and exact named arguments at every call site, including nested and splatted calls, are one binding.
+        Assert.Equal([declarationRange, bodyRange, firstRange, secondRange, splatRange, nestedRange],
+            LocationRanges(await References(1, first, true)));
+        Assert.Equal([bodyRange, firstRange, secondRange, splatRange, nestedRange],
+            LocationRanges(await References(0, declaration + 1, false)));
+        Assert.Equal([(declarationRange, 3), (bodyRange, 2), (firstRange, 2), (secondRange, 2), (splatRange, 2), (nestedRange, 2)],
             HighlightRanges(await Highlights(0, declaration)));
-        Assert.Equal([(declarationRange, 3), (firstRange, 2), (secondRange, 2)],
+        Assert.Equal([(declarationRange, 3), (bodyRange, 2), (firstRange, 2), (secondRange, 2), (splatRange, 2), (nestedRange, 2)],
             HighlightRanges(await Highlights(2, second + 4)));
         Assert.Empty(LocationRanges(await References(0, lines[0].IndexOf("$Unused", StringComparison.Ordinal), false)));
 
         foreach (var (line, character) in new[]
         {
-            (0, lines[0].LastIndexOf("$Name", StringComparison.Ordinal)),
             (1, first + "-nAME".Length), (1, lines[1].IndexOf("value", StringComparison.Ordinal)),
             (3, lines[3].IndexOf("-Na", StringComparison.Ordinal)), (4, lines[4].IndexOf("-Other", StringComparison.Ordinal)),
-            (5, lines[5].LastIndexOf('-')), (6, lines[6].LastIndexOf('-')),
         })
         {
             Assert.Equal(JsonValueKind.Null, (await References(line, character, true)).ValueKind);
@@ -76,8 +83,10 @@ public sealed partial class NativeServerTests
             contentChanges = new[] { new { text = text.Replace("-nAME:", "-Na:", StringComparison.Ordinal) } },
         });
         Assert.Equal(JsonValueKind.Null, (await References(1, first, true)).ValueKind);
-        Assert.Equal([declarationRange, secondRange], LocationRanges(await References(0, declaration, true)));
-        Assert.Equal([(declarationRange, 3), (secondRange, 2)], HighlightRanges(await Highlights(0, declaration)));
+        Assert.Equal([declarationRange, bodyRange, secondRange, splatRange, nestedRange],
+            LocationRanges(await References(0, declaration, true)));
+        Assert.Equal([(declarationRange, 3), (bodyRange, 2), (secondRange, 2), (splatRange, 2), (nestedRange, 2)],
+            HighlightRanges(await Highlights(0, declaration)));
         await server.ShutdownAsync();
     }
 
@@ -104,16 +113,24 @@ public sealed partial class NativeServerTests
             await server.SendAsync("textDocument/didOpen", null,
                 new { textDocument = new { textDocument.uri, version = 1, text = $"{firstLine}\n{usage}" } });
 
-            foreach (var position in new[]
+            var declarationPosition = new { line = 0, character = firstLine.IndexOf("$Name", StringComparison.Ordinal) };
+            var argumentPosition = new { line = 1, character = call.LastIndexOf('-') };
+            Assert.Equal(JsonValueKind.Null, (await server.RequestAsync("textDocument/references",
+                new { textDocument, position = argumentPosition, context = new { includeDeclaration = true } })).ValueKind);
+            Assert.Equal(JsonValueKind.Null, (await server.RequestAsync("textDocument/documentHighlight",
+                new { textDocument, position = argumentPosition })).ValueKind);
+
+            // The parameter variable may still highlight within its function, but never at unresolved call sites.
+            foreach (var result in new[]
             {
-                new { line = 0, character = firstLine.IndexOf("$Name", StringComparison.Ordinal) },
-                new { line = 1, character = call.LastIndexOf('-') },
+                await server.RequestAsync("textDocument/references",
+                    new { textDocument, position = declarationPosition, context = new { includeDeclaration = true } }),
+                await server.RequestAsync("textDocument/documentHighlight", new { textDocument, position = declarationPosition }),
             })
             {
-                Assert.Equal(JsonValueKind.Null, (await server.RequestAsync("textDocument/references",
-                    new { textDocument, position, context = new { includeDeclaration = true } })).ValueKind);
-                Assert.Equal(JsonValueKind.Null, (await server.RequestAsync("textDocument/documentHighlight",
-                    new { textDocument, position })).ValueKind);
+                if (result.ValueKind == JsonValueKind.Array)
+                    Assert.All(result.EnumerateArray(), item =>
+                        Assert.Equal(0, item.GetProperty("range").GetProperty("start").GetProperty("line").GetInt32()));
             }
         }
         await server.ShutdownAsync();
