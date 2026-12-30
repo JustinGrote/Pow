@@ -24,6 +24,7 @@ suite("PowerShell in Restricted Mode", () => {
     assert.ok(!completion.items.some(item => item.detail === "Isolated PowerShell"));
     await assert.rejects(Promise.resolve(commands.executeCommand("pow.openSession")),
       /Trust this workspace before opening a PowerShell shared terminal/);
+    await commands.executeCommand("pow.runSelection");
     assert.equal(window.terminals.length, 0);
     await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
   });
