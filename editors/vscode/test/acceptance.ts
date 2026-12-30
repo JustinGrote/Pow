@@ -1322,16 +1322,19 @@ suite("PowerShell in VS Code", () => {
     });
     const editor = await window.showTextDocument(document);
     try {
-      for (const [line, label, filterText] of [
-        [1, "PowDocumentVariable", "$PowDocumentVariable"],
-        [2, "ProcessName", undefined],
+      for (const [line, label, detail, filterText] of [
+        [1, "PowDocumentVariable", "Variable in this document", "$PowDocumentVariable"],
+        [2, "ProcessName", "Isolated PowerShell", undefined],
       ] as const) {
-        const completion = await commands.executeCommand<CompletionList>(
-          "vscode.executeCompletionItemProvider", document.uri, document.lineAt(line).range.end,
-        );
-        const item = completion.items.find(item => item.label === label && item.detail === "Isolated PowerShell");
-        assert.ok(item, `Missing PowerShell completion for ${label}`);
-        assert.equal(item.filterText, filterText);
+        await eventually(async () => {
+          const completion = await commands.executeCommand<CompletionList>(
+            "vscode.executeCompletionItemProvider", document.uri, document.lineAt(line).range.end,
+          );
+          const item = completion.items.find(item => item.label === label && item.detail === detail);
+          if (!item) return false;
+          assert.equal(item.filterText, filterText);
+          return true;
+        }, `Missing ${detail} completion for ${label}`);
       }
 
       const end = document.lineAt(3).range.end;
@@ -1360,13 +1363,13 @@ suite("PowerShell in VS Code", () => {
     const directory = await mkdtemp(join(tmpdir(), "pow-test-"));
     const document = await workspace.openTextDocument({
       language: "powershell",
-      content: "function Get-LspExampleStatic {}\nGet-LspEx\n$LspExampleV\nWrite-Outp\nWrite-Output -InputObj\n",
+      content: "function Get-LspExampleStatic {}\nGet-LspEx\n$xDocument = 1\nWrite-Outp\nWrite-Output -InputObj\n",
     });
-    await window.showTextDocument(document);
+    const editor = await window.showTextDocument(document);
     const complete = async (position: Position) => (await commands.executeCommand<CompletionList | undefined>(
       "vscode.executeCompletionItemProvider", document.uri, position,
     ))?.items.filter(item => item.detail === "PowerShell session" || item.detail === "Isolated PowerShell" ||
-      item.detail === "Function in this document") ?? [];
+      item.detail === "Function in this document" || item.detail === "Variable in this document") ?? [];
     const commandPosition = new Position(1, 9);
     const builtinPosition = new Position(3, 10);
     const parameterPosition = new Position(4, 22);
@@ -1386,11 +1389,27 @@ suite("PowerShell in VS Code", () => {
       ), "The PowerShell shared terminal did not become ready");
       const ready = join(directory, "ready");
       terminal.sendText(
-        "function global:Get-LspExampleLive {}; $global:LspExampleVariable = 42; " +
-        `function global:prompt { [IO.File]::WriteAllText(${quote(ready)}, ''); 'PS> ' }`,
+        "function global:Get-LspExampleLive {}; " +
+        `function global:prompt { if ($global:xt -eq 5) { [IO.File]::WriteAllText(${quote(ready)}, '') }; 'PS> ' }`,
       );
+      terminal.sendText("$xt = 5");
       await eventually(() => existsSync(ready), "PowerShell did not return to its prompt after setup", 15_000);
       const promptMs = performance.now() - opening;
+      await window.showTextDocument(document);
+      editor.selection = new Selection(5, 0, 5, 0);
+      await commands.executeCommand("type", { text: "$x" });
+      const variablePosition = new Position(5, 2);
+      assert.equal(document.lineAt(5).text, "$x");
+      let liveCompletionMs = 0;
+      await eventually(async () => {
+        const completing = performance.now();
+        const variables = await complete(variablePosition);
+        liveCompletionMs = performance.now() - completing;
+        return variables.some(item => item.detail === "PowerShell session" &&
+          (item.insertText ?? item.label) === "$xt");
+      }, "No completion for the variable defined in the terminal", 15_000);
+      const variables = await complete(variablePosition);
+      assert.equal(variables.find(item => item.insertText === "$xDocument")?.detail, "Variable in this document");
       await eventually(async () => {
         const items = await complete(commandPosition);
         const live = items.find(item => item.label === "Get-LspExampleLive" && item.detail === "PowerShell session");
@@ -1401,15 +1420,6 @@ suite("PowerShell in VS Code", () => {
         assert.ok(items.some(item => item.label === "Get-LspExampleStatic"));
         return true;
       }, "No completion for the function defined in the terminal", 15_000);
-      const variablePosition = new Position(2, 12);
-      let liveCompletionMs = 0;
-      await eventually(async () => {
-        const completing = performance.now();
-        const variables = await complete(variablePosition);
-        liveCompletionMs = performance.now() - completing;
-        return variables.some(item => item.detail === "PowerShell session" &&
-          (item.insertText ?? item.label) === "$LspExampleVariable");
-      }, "No completion for the variable defined in the terminal", 15_000);
       assert.equal(await commands.executeCommand<Terminal>("pow.openSession"), terminal);
 
       await configuration.update("sharedTerminal.timeout", 2, true);

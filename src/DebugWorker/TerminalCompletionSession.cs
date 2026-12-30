@@ -68,7 +68,7 @@ public sealed class TerminalCompletionSession : IDisposable
                     var reply = PowerShellCompletion.Complete(work.Request, isolated: false);
                     // Completion can load modules, and whatever it found should be cached from now on.
                     Refresh();
-                    work.Reply.TrySetResult(cache?.Annotate(reply) ?? reply);
+                    work.Reply.TrySetResult(SessionCompletionCache.Annotate(cache, work.Request, reply));
                 }
             }
         }

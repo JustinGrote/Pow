@@ -14,7 +14,7 @@ public static class PowerShellCompletion
         {
             var reply = request.Hover ? null : Complete(request, isolated: true);
             var cache = SessionCompletionCache.Capture(runspace);
-            reply = reply is null ? SessionCompletionCache.Describe(cache, request) : cache?.Annotate(reply) ?? reply;
+            reply = reply is null ? SessionCompletionCache.Describe(cache, request) : SessionCompletionCache.Annotate(cache, request, reply);
             CompletionProtocol.SendAsync(output, reply, default).GetAwaiter().GetResult();
         }
     }

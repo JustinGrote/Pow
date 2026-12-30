@@ -150,6 +150,34 @@ Start-TerminalSession
                 $cached.Start + $cached.Length | Should -Be $case.Text.Length
             }
             (Complete '$PowCach').Choices.Description | Should -Be 'A cached value'
+            $variables = (Complete "`$powcachedvalue = 2`n`$PowCachedLocal = 3`n`$PowCach").Choices
+            $variables.Text -join ' ' | Should -BeExactly '$PowCachedLocal $powcachedvalue'
+            $variables.IsDocumentVariable | Should -Be @($true, $true)
+            $variables | Where-Object Description | Should -BeNullOrEmpty
+            $unrelated = (Complete 'function Other { $PowCachedValue = 2 }; $PowCach').Choices
+            $unrelated.Text | Should -Be '$PowCachedValue'
+            $unrelated.IsDocumentVariable | Should -BeFalse
+            $unrelated.Description | Should -Be 'A cached value'
+            $nested = (Complete 'function Other($PowParam) { $PowPar').Choices
+            $nested.Text | Should -Be '$PowParam'
+            $nested.IsDocumentVariable | Should -BeTrue
+            $qualified = (Complete '$global:PowDocumentGlobal = 1; $global:PowDocumentG').Choices
+            $qualified.Text | Should -Be '$global:PowDocumentGlobal'
+            $qualified.IsDocumentVariable | Should -BeTrue
+            foreach ($case in @(
+                    @{ Text = '. { . { $PowDotSourceValue = 1 } }; $PowDotSour'; Expected = '$PowDotSourceValue' }
+                    @{ Text = '$private:PowDotSourceValue = 1; . { $PowDotSour'; Expected = '$PowDotSourceValue' }
+                    @{ Text = '. { $PowCachedValue = 2 }; $PowCach'; Expected = '$PowCachedValue' }
+                )) {
+                $dotSourced = Complete $case.Text
+                $dotSourced.Status | Should -Be ([PowerShellLsp.Worker.CompletionStatus]::Ok) -Because $case.Text
+                $dotSourced.Choices.Text | Should -Be $case.Expected
+                $dotSourced.Choices.IsDocumentVariable | Should -BeTrue
+                $dotSourced.Choices | Where-Object Description | Should -BeNullOrEmpty
+            }
+            $childScope = (Complete '& { $PowCachedValue = 2 }; $PowCach').Choices
+            $childScope.IsDocumentVariable | Should -BeFalse
+            $childScope.Description | Should -Be 'A cached value'
             foreach ($case in @(
                     @{ Text = 'Get-PowArgument -Color '; Expected = "red 'dark red'" }
                     @{ Text = 'Get-PowArgument -Col:d'; Expected = "'dark red'" }
