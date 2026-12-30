@@ -41,8 +41,10 @@ static async Task<int> RunLspAsync()
         return rpc.InvokeWithParameterObjectAsync<ShowDocumentResult>("window/showDocument", parameters, null, cancellationToken);
     }
 
-    using var terminalEditor = new TerminalEditorServer((uri, session, token) => ShowDocumentAsync(uri, null, false, token, session));
-    var server = new LanguageServer(worker, isolatedCompletion, ruleWorker, diagnostics =>
+    LanguageServer? server = null;
+    using var terminalEditor = new TerminalEditorServer((uri, session, token) => ShowDocumentAsync(uri, null, false, token, session),
+        (request, session, token) => server!.HandleTerminalEditorAsync(request, session, token));
+    server = new LanguageServer(worker, isolatedCompletion, ruleWorker, diagnostics =>
     {
         var parameters = new Dictionary<string, object?>
         {
@@ -59,7 +61,9 @@ static async Task<int> RunLspAsync()
             ? rpc.InvokeWithParameterObjectAsync(method, parameters, null, CancellationToken.None)
             : rpc.NotifyWithParameterObjectAsync(method, parameters, null)),
         () => rpc.InvokeWithParameterObjectAsync("workspace/semanticTokens/refresh", null, null, CancellationToken.None),
-        () => rpc.InvokeWithParameterObjectAsync("workspace/diagnostic/refresh", null, null, CancellationToken.None));
+        () => rpc.InvokeWithParameterObjectAsync("workspace/diagnostic/refresh", null, null, CancellationToken.None),
+        (method, parameters, token) => rpc.InvokeWithParameterObjectAsync<JsonElement>(method, parameters, null, token),
+        (method, parameters) => rpc.NotifyWithParameterObjectAsync(method, parameters, null));
     rpc.AddLocalRpcTarget(RpcTargetMetadata.FromShape<LanguageServer>(), server, null);
     rpc.StartListening();
     var completed = await Task.WhenAny(server.Exited, rpc.Completion);

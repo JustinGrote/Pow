@@ -60,6 +60,7 @@ internal sealed class TextSnapshot(int version, string text, PositionEncoding en
     internal LspRange Range(int start, int end) => new(PositionAt(start), PositionAt(end));
     internal int OffsetAt(Position position) => GetOffset(text, lines, positionMap, position);
     internal int LineStart(int line) => lines[line];
+    internal int LineCount => lines.Length;
     internal int LineEnd(int line) => GetLineEnd(text, lines, line);
 
     internal int LineAt(int offset)
