@@ -29,6 +29,19 @@ async function retryCanceled<T>(action: () => Thenable<T>): Promise<T> {
 }
 
 suite("PowerShell in VS Code", () => {
+  suiteSetup(async () => {
+    const root = workspace.workspaceFolders?.[0];
+    assert.ok(root);
+    await rm(Uri.joinPath(root.uri, "specter.json").fsPath, { force: true });
+  });
+
+  suiteTeardown(async () => {
+    const root = workspace.workspaceFolders?.[0];
+    if (root) {
+      await rm(Uri.joinPath(root.uri, "specter.json").fsPath, { force: true });
+    }
+  });
+
   test("opens lazily, fixes a syntax error, and updates symbols, folding, navigation, and completion", async () => {
     assert.ok(
       !process.env.GITHUB_TOKEN && !process.env.GH_TOKEN &&
