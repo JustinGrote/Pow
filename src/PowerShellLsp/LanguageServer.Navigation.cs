@@ -121,6 +121,9 @@ internal sealed partial class LanguageServer
             if (function is null && analysis.TypeInfo is { } types && FindLocalType(types, offset) is { } type)
                 return (source, null, null, LocalTypeOccurrences(types, type, value.Context.IncludeDeclaration)
                     .Select(item => source.Location(item.Start, item.End)).ToArray());
+            if (function is null && FindLocalVariable(document, analysis, offset) is { } variable)
+                return (source, null, null, LocalVariableOccurrences(variable, value.Context.IncludeDeclaration)
+                    .Select(item => source.Location(item.Start, item.End)).ToArray());
             if (function is null && FindLocalParameter(document, analysis, offset, matchDeclaration: true) is { } parameter)
                 return (source, null, null, LocalParameterOccurrences(document, analysis, parameter, value.Context.IncludeDeclaration)
                     .Select(item => source.Location(item.Start, item.End)).ToArray());

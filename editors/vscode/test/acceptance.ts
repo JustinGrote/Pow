@@ -886,6 +886,30 @@ suite("PowerShell in VS Code", () => {
     }
   });
 
+  test("highlights and renames a scoped variable in the unsaved buffer", async () => {
+    const document = await workspace.openTextDocument({
+      language: "powershell",
+      content: "$count = 1\nfunction Show { $other = 2; $other }\n\"total $count\"\n$script:count++\n",
+    });
+    await window.showTextDocument(document);
+    try {
+      const highlights = await commands.executeCommand<DocumentHighlight[]>(
+        "vscode.executeDocumentHighlights", document.uri, new Position(2, 9),
+      );
+      assert.deepEqual(highlights.map(highlight => highlight.kind),
+        [DocumentHighlightKind.Write, DocumentHighlightKind.Read, DocumentHighlightKind.Write]);
+      assert.ok(highlights[1].range.isEqual(new Range(2, 7, 2, 13)));
+      const edit = await commands.executeCommand<WorkspaceEdit>(
+        "vscode.executeDocumentRenameProvider", document.uri, new Position(0, 2), "$total",
+      );
+      assert.ok(edit && await workspace.applyEdit(edit));
+      assert.equal(document.getText(),
+        "$total = 1\nfunction Show { $other = 2; $other }\n\"total $total\"\n$script:total++\n");
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
   test("moves a PowerShell script using workspace.applyEdit and updates only its open caller", async () => {
     const root = workspace.workspaceFolders?.[0]?.uri;
     assert.ok(root);
