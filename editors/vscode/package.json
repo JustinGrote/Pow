@@ -66,6 +66,19 @@
           "scope": "window",
           "description": "Path to a Specter .json or .psd1 configuration. Relative paths resolve against each workspace folder. When empty, discover specter.json (preferred) or specter.psd1 in each workspace root. Configuration is reread for each formatting or analysis operation."
         },
+        "pow.formatting.preset": {
+          "type": "string",
+          "enum": ["", "OTBS", "Allman", "Stroustrup"],
+          "enumDescriptions": [
+            "Use the Specter configuration and editor formatting options.",
+            "One True Brace Style: opening braces on the same line, and else, catch, and finally cuddled after the closing brace.",
+            "Opening and closing braces on their own lines.",
+            "Opening braces on the same line, and else, catch, and finally on a new line after the closing brace."
+          ],
+          "default": "",
+          "scope": "window",
+          "description": "Brace and whitespace style for formatting, like the PowerShell extension's codeFormatting.preset. A Preset key in the Specter configuration takes precedence, and explicit Specter rule settings override either preset. Changes apply to the next formatting request."
+        },
         "pow.workspaceDiagnostics": {
           "type": "boolean",
           "default": true,

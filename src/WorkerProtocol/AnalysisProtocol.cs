@@ -17,7 +17,7 @@ public sealed record SpecterOptions(string? Text, bool Psd, string? Directory, D
 public sealed partial record FormatResponse(int Version, FormatEdit[] Edits, string? Error = null);
 
 public sealed record FormatOptions(int TabSize, bool InsertSpaces, FormatLineRange[]? Ranges, bool OnType = false,
-    string? Path = null, SpecterOptions? Configuration = null);
+    string? Path = null, SpecterOptions? Configuration = null, string? Preset = null);
 public sealed record FormatLineRange(int First, int Last);
 public sealed record FormatEdit(int Start, int End, string NewText);
 
@@ -65,7 +65,7 @@ public enum HighlightKind
 
 public static class AnalysisProtocol
 {
-    public const int Version = 22;
+    public const int Version = 23;
     public const string StaticParseDeferredCode = "PowerShellLspStaticParseDeferred";
     public const int MaximumTextLength = 1_000_000;
     public const int MaximumFormatEdits = 4096;
@@ -129,7 +129,7 @@ public static class AnalysisProtocol
             throw new InvalidDataException("Invalid PowerShell rule request.");
         if (request.Formatting is { } formatting &&
             (request.SymbolsOnly || formatting.TabSize is < 1 or > 16 || formatting.Ranges is { Length: > 64 } ||
-             formatting.Path is { Length: > 32_767 } ||
+             formatting.Path is { Length: > 32_767 } || formatting.Preset is { Length: > 64 } ||
              formatting.Ranges?.Any(static range => range is not { First: >= 0 } || range.Last < range.First) == true ||
              formatting.OnType && (formatting.Ranges is not [{ First: >= 0 } line] || line.First != line.Last)))
             throw new InvalidDataException("Invalid PowerShell formatting request.");
