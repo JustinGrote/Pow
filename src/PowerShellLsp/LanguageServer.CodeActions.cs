@@ -1,3 +1,4 @@
+using System.Text.Json;
 using PowerShellLsp.Worker;
 using StreamJsonRpc;
 
@@ -46,13 +47,32 @@ internal sealed partial class LanguageServer
         if (!wantFix && !wantHelp)
             return [];
 
-        var (help, fix) = await WithAnalysisAsync(new(value.TextDocument), (document, result) =>
-            (wantHelp && result.Diagnostics.Length == 0 ? AddCommentHelp(value, document, result) : null,
-             wantFix ? GetClosingDelimiterFix(value, document, result) : null), cancellationToken);
-        if (help is not null)
-            return [help];
+        var (document, obsolete, help, fix, rules) = await WithAnalysisAsync(new(value.TextDocument), (document, result) =>
+            (document, document.Obsolete.Token,
+             wantHelp && result.Diagnostics.Length == 0 ? AddCommentHelp(value, document, result) : null,
+             wantFix ? GetClosingDelimiterFix(value, document, result) : null,
+             wantFix ? AnalyzeRules(document, LocalPath(value.TextDocument.Uri), document.Obsolete.Token) : null), cancellationToken);
+        CodeAction[] actions = help is null ? [] : [help];
+        if (rules is not null)
+        {
+            try
+            {
+                var findings = await rules.WaitAsync(cancellationToken);
+                lock (documents)
+                {
+                    if (obsolete.IsCancellationRequested)
+                        throw new LocalRpcException("The PowerShell document changed.") { ErrorCode = -32801 };
+                    if (document.Rules == rules)
+                        actions = [.. actions, .. GetRuleFixes(value, document, findings)];
+                }
+            }
+            catch (OperationCanceledException) when (obsolete.IsCancellationRequested)
+            {
+                throw new LocalRpcException("The PowerShell document changed.") { ErrorCode = -32801 };
+            }
+        }
         if (fix is null)
-            return [];
+            return actions;
 
         using var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, fix.Obsolete);
         try
@@ -61,7 +81,7 @@ internal sealed partial class LanguageServer
                 (stream, token) => AnalysisProtocol.SendRequestAsync(stream, fix.Candidate, token),
                 AnalysisProtocol.ReceiveResponseAsync, waiting.Token);
             waiting.Token.ThrowIfCancellationRequested();
-            return reparsed.Diagnostics.Length == 0 ? [fix.Action] : [];
+            return reparsed.Diagnostics.Length == 0 ? [.. actions, fix.Action] : actions;
         }
         catch (OperationCanceledException) when (fix.Obsolete.IsCancellationRequested)
         {
@@ -72,6 +92,36 @@ internal sealed partial class LanguageServer
     private static bool IncludesActionKind(string[]? only, string kind) =>
         only is null || Array.Exists(only, prefix => prefix.Length == 0 || kind == prefix ||
             kind.StartsWith(prefix + ".", StringComparison.Ordinal));
+
+    private IEnumerable<CodeAction> GetRuleFixes(CodeActionParams request, TextSnapshot document, RuleFinding[] findings)
+    {
+        int start = RequestOffset(document, request.Range.Start);
+        int end = RequestOffset(document, request.Range.End);
+        if (end < start)
+            yield break;
+        foreach (var finding in findings)
+        {
+            if (finding.Corrections.Length == 0 || finding.End < start || finding.Start > end)
+                continue;
+            var diagnostic = GetRuleDiagnostic(document, finding);
+            if (request.Context.Diagnostics is { Length: > 0 } context &&
+                !Array.Exists(context, item => item.Source == diagnostic.Source && item.Range == diagnostic.Range &&
+                    item.Code.ValueKind == JsonValueKind.String && item.Code.GetString() == diagnostic.Code &&
+                    (item.Data.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ||
+                     item.Data.ValueKind == JsonValueKind.Object && item.Data.TryGetProperty("snapshotId", out var id) &&
+                     id.ValueKind == JsonValueKind.String && id.TryGetGuid(out var snapshot) && snapshot == document.DiagnosticSnapshotId)))
+                continue;
+
+            foreach (var correction in diagnostic.Data!.Corrections)
+            {
+                DocumentEdit edit = snippetEdits && correction.SnippetText is { } snippet
+                    ? new SnippetTextEdit(correction.Range, new(snippet))
+                    : new TextEdit(correction.Range, correction.NewText);
+                yield return new(correction.Title, QuickFixKind, [diagnostic],
+                    new([new(new(request.TextDocument.Uri, document.Version), [edit])]));
+            }
+        }
+    }
 
     private CodeAction? AddCommentHelp(CodeActionParams request, TextSnapshot document, AnalysisResponse result)
     {

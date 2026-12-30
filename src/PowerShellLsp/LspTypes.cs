@@ -109,7 +109,14 @@ internal sealed record OnTypeFormattingParams(TextDocumentIdentifier TextDocumen
 internal sealed record TextDocumentChange(LspRange? Range, string Text);
 internal sealed record Position(int Line, int Character);
 internal sealed record LspRange(Position Start, Position End);
-internal sealed record Diagnostic(LspRange Range, string Code, DiagnosticMessage Message, int Severity = 1, string Source = "PowerShell");
+internal sealed record Diagnostic(LspRange Range, string Code, DiagnosticMessage Message, int Severity = 1, string Source = "PowerShell",
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RuleDiagnosticData? Data = null);
+internal sealed record RuleDiagnosticData(Guid SnapshotId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DiagnosticAstReference? AstNode,
+    DiagnosticCorrection[] Corrections);
+internal sealed record DiagnosticAstReference(string Kind, LspRange Range);
+internal sealed record DiagnosticCorrection(string Title, LspRange Range, string NewText,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SnippetText);
 [JsonConverter(typeof(DiagnosticMessageConverter))]
 internal abstract record DiagnosticMessage
 {
@@ -237,7 +244,8 @@ internal sealed record CodeActionOptions(string[] CodeActionKinds,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CodeActionKindDocumentation[]? Documentation);
 internal sealed record CodeActionKindDocumentation(string Kind, LspCommand Command);
 internal sealed record CodeActionParams(TextDocumentIdentifier TextDocument, LspRange Range, CodeActionContext Context);
-internal sealed record CodeActionContext(string[]? Only);
+internal sealed record CodeActionContext(string[]? Only, CodeActionDiagnostic[]? Diagnostics);
+internal sealed record CodeActionDiagnostic(LspRange Range, JsonElement Code, string? Source, JsonElement Data);
 internal sealed record CodeAction(string Title, string Kind, Diagnostic[] Diagnostics, WorkspaceEdit Edit);
 internal sealed record WorkspaceEdit(TextDocumentEdit[] DocumentChanges);
 internal sealed record TextDocumentEdit(VersionedTextDocument TextDocument, DocumentEdit[] Edits);
@@ -294,6 +302,7 @@ internal sealed record SnippetString(string Value)
 [JsonSerializable(typeof(SignatureHelp))]
 [JsonSerializable(typeof(DocumentDiagnosticParams))]
 [JsonSerializable(typeof(DiagnosticReport))]
+[JsonSerializable(typeof(RuleDiagnosticData))]
 [JsonSerializable(typeof(WorkspaceDiagnosticParams))]
 [JsonSerializable(typeof(WorkspaceDiagnosticReport))]
 [JsonSerializable(typeof(DiagnosticCancellationData))]

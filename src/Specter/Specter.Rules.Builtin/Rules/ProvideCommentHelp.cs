@@ -69,7 +69,7 @@ namespace Specter.Rules.Builtin.Rules
                 }
 
                 IScriptExtent nameExtent = GetFunctionNameExtent(funcAst, tokens);
-                var corrections = BuildCorrection(funcAst, nameExtent);
+                var corrections = BuildCorrection(funcAst);
 
                 yield return CreateDiagnostic(
                     string.Format(CultureInfo.CurrentCulture, Strings.ProvideCommentHelpError, funcAst.Name),
@@ -180,18 +180,23 @@ namespace Specter.Rules.Builtin.Rules
             }
         }
 
-        private IReadOnlyList<Correction> BuildCorrection(FunctionDefinitionAst funcAst, IScriptExtent nameExtent)
+        private IReadOnlyList<Correction>? BuildCorrection(FunctionDefinitionAst funcAst)
         {
+            if (funcAst.Extent.StartScriptPosition.GetFullScript() is not { } scriptText)
+                return null;
+
             var parameters = GetParameters(funcAst);
-            string helpText = BuildHelpText(parameters, funcAst);
-            IScriptExtent correctionExtent = GetCorrectionExtent(funcAst, nameExtent);
-            return new[] { new Correction(correctionExtent, helpText, "Add comment-based help") };
+            string helpText = BuildHelpText(parameters, funcAst, useSnippets: false);
+            IScriptExtent correctionExtent = GetCorrectionExtent(funcAst, scriptText);
+            const string description = "Add comment-based help";
+            return new Correction[] { Configuration.VSCodeSnippetCorrection
+                ? new SnippetCorrection(correctionExtent, helpText, description, BuildHelpText(parameters, funcAst, useSnippets: true))
+                : new Correction(correctionExtent, helpText, description) };
         }
 
-        private string BuildHelpText(IReadOnlyList<string> parameterNames, FunctionDefinitionAst funcAst)
+        private string BuildHelpText(IReadOnlyList<string> parameterNames, FunctionDefinitionAst funcAst, bool useSnippets)
         {
             bool useBlock = Configuration.BlockComment;
-            bool useSnippets = Configuration.VSCodeSnippetCorrection;
             string placement = Configuration.Placement ?? "before";
             int indent = funcAst.Extent.StartColumnNumber - 1;
             string indentStr = indent > 0 ? new string(' ', indent) : string.Empty;
@@ -228,7 +233,7 @@ namespace Specter.Rules.Builtin.Rules
 
                 foreach (string paramName in parameterNames)
                 {
-                    sb.Append(indentStr).Append(".PARAMETER ").Append(paramName);
+                    sb.Append(indentStr).Append(".PARAMETER ").Append(useSnippets ? EscapeSnippetText(paramName) : paramName);
                     sb.Append(Environment.NewLine);
                     sb.Append(indentStr).Append(useSnippets ? "${" + snippetIndex++ + ":Parameter description}" : "Parameter description");
                     sb.Append(Environment.NewLine);
@@ -267,7 +272,7 @@ namespace Specter.Rules.Builtin.Rules
 
                 foreach (string paramName in parameterNames)
                 {
-                    sb.Append(indentStr).Append("#.PARAMETER ").Append(paramName);
+                    sb.Append(indentStr).Append("#.PARAMETER ").Append(useSnippets ? EscapeSnippetText(paramName) : paramName);
                     sb.Append(Environment.NewLine);
                     sb.Append(indentStr).Append("#").Append(useSnippets ? "${" + snippetIndex++ + ":Parameter description}" : "Parameter description");
                     sb.Append(Environment.NewLine);
@@ -293,29 +298,16 @@ namespace Specter.Rules.Builtin.Rules
             return sb.ToString();
         }
 
-        private IScriptExtent GetCorrectionExtent(FunctionDefinitionAst funcAst, IScriptExtent nameExtent)
+        private static string EscapeSnippetText(string text) => text.Replace("\\", "\\\\").Replace("$", "\\$").Replace("}", "\\}");
+
+        private IScriptExtent GetCorrectionExtent(FunctionDefinitionAst funcAst, string scriptText)
         {
             string placement = Configuration.Placement ?? "before";
-
-            if (string.Equals(placement, "begin", StringComparison.OrdinalIgnoreCase))
-            {
-                IScriptExtent bodyExtent = funcAst.Body.Extent;
-                return new MissingModuleManifestField.ScriptExtent(
-                    new MissingModuleManifestField.ScriptPosition(bodyExtent.File!, bodyExtent.StartLineNumber, bodyExtent.StartColumnNumber),
-                    new MissingModuleManifestField.ScriptPosition(bodyExtent.File!, bodyExtent.StartLineNumber, bodyExtent.StartColumnNumber + 1));
-            }
-
-            if (string.Equals(placement, "end", StringComparison.OrdinalIgnoreCase))
-            {
-                IScriptExtent bodyExtent = funcAst.Body.Extent;
-                return new MissingModuleManifestField.ScriptExtent(
-                    new MissingModuleManifestField.ScriptPosition(bodyExtent.File!, bodyExtent.EndLineNumber, bodyExtent.EndColumnNumber - 1),
-                    new MissingModuleManifestField.ScriptPosition(bodyExtent.File!, bodyExtent.EndLineNumber, bodyExtent.EndColumnNumber - 1));
-            }
-
-            return new MissingModuleManifestField.ScriptExtent(
-                new MissingModuleManifestField.ScriptPosition(funcAst.Extent.File!, funcAst.Extent.StartLineNumber, funcAst.Extent.StartColumnNumber),
-                new MissingModuleManifestField.ScriptPosition(funcAst.Extent.File!, funcAst.Extent.StartLineNumber, funcAst.Extent.StartColumnNumber));
+            bool begin = string.Equals(placement, "begin", StringComparison.OrdinalIgnoreCase);
+            int offset = begin ? funcAst.Body.Extent.StartOffset :
+                string.Equals(placement, "end", StringComparison.OrdinalIgnoreCase) ? funcAst.Body.Extent.EndOffset - 1 :
+                funcAst.Extent.StartOffset;
+            return ScriptExtent.FromOffsets(scriptText, funcAst.Extent.File, offset, begin ? offset + 1 : offset);
         }
 
         private static IReadOnlyList<string> GetParameters(FunctionDefinitionAst funcAst)

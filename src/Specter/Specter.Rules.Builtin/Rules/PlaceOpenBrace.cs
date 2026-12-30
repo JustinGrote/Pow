@@ -17,6 +17,8 @@ namespace Specter.Rules.Builtin.Rules
         public override IScriptEditor CreateEditor() => new PlaceOpenBraceEditor(Configuration);
 
         protected override string GetDiagnosticMessage(ScriptEdit edit, string scriptContent)
-            => Strings.PlaceOpenBraceErrorShouldBeOnSameLine;
+            => edit.StartOffset == edit.EndOffset ? Strings.PlaceOpenBraceErrorNoNewLineAfterBrace :
+                Configuration.OnSameLine ? Strings.PlaceOpenBraceErrorShouldBeOnSameLine :
+                Strings.PlaceOpenBraceErrorShouldNotBeOnSameLine;
     }
 }

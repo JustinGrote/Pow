@@ -83,8 +83,11 @@ namespace Specter.Rules.Builtin.Rules
             }
         }
 
-        private static Correction BuildInsertionCorrection(HashtableAst hashtable, RequiredField required)
+        private static Correction? BuildInsertionCorrection(HashtableAst hashtable, RequiredField required)
         {
+            if (hashtable.Extent.StartScriptPosition.GetFullScript() is not { } scriptText)
+                return null;
+
             string nl = Environment.NewLine;
             string correctionText = nl + required.Comment + nl + required.Name + " = " + required.DefaultValue + nl;
             string description = string.Format(
@@ -93,15 +96,8 @@ namespace Specter.Rules.Builtin.Rules
                 required.Name,
                 required.DefaultValue);
 
-            int insertLine = hashtable.Extent.StartLineNumber;
-            int insertColumn = hashtable.Extent.StartColumnNumber + hashtable.Extent.Text.IndexOf('{') + 1;
-
-            var insertPosition = new ScriptPosition(
-                hashtable.Extent.File!,
-                startLineNumber: insertLine,
-                startColumnNumber: insertColumn);
-
-            var insertExtent = new ScriptExtent(insertPosition, insertPosition);
+            int offset = hashtable.Extent.StartOffset + hashtable.Extent.Text.IndexOf('{') + 1;
+            var insertExtent = ScriptExtent.FromOffsets(scriptText, hashtable.Extent.File, offset, offset);
 
             return new Correction(insertExtent, correctionText, description);
         }
@@ -127,51 +123,6 @@ namespace Specter.Rules.Builtin.Rules
                 Comment = comment;
                 DefaultValue = defaultValue;
             }
-        }
-
-        internal readonly struct ScriptPosition : IScriptPosition
-        {
-            private readonly string _file;
-            private readonly int _line;
-            private readonly int _column;
-
-            internal ScriptPosition(string file, int startLineNumber, int startColumnNumber)
-            {
-                _file = file;
-                _line = startLineNumber;
-                _column = startColumnNumber;
-            }
-
-            public string File => _file;
-            public int LineNumber => _line;
-            public int ColumnNumber => _column;
-            public int Offset => 0;
-            public string Line => string.Empty;
-
-            public string GetFullScript() => string.Empty;
-        }
-
-        internal readonly struct ScriptExtent : IScriptExtent
-        {
-            private readonly IScriptPosition _start;
-            private readonly IScriptPosition _end;
-
-            internal ScriptExtent(IScriptPosition start, IScriptPosition end)
-            {
-                _start = start;
-                _end = end;
-            }
-
-            public string File => _start.File ?? string.Empty;
-            public IScriptPosition StartScriptPosition => _start;
-            public IScriptPosition EndScriptPosition => _end;
-            public int StartLineNumber => _start.LineNumber;
-            public int StartColumnNumber => _start.ColumnNumber;
-            public int EndLineNumber => _end.LineNumber;
-            public int EndColumnNumber => _end.ColumnNumber;
-            public int StartOffset => _start.Offset;
-            public int EndOffset => _end.Offset;
-            public string Text => string.Empty;
         }
     }
 }

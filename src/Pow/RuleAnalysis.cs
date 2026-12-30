@@ -16,6 +16,8 @@ namespace Pow.Module;
 /// <summary>Runs Specter rules over a static parse, in the static worker and the rule worker.</summary>
 public static class RuleAnalysis
 {
+    private const int MaximumCorrectionsPerFinding = 8;
+
     // These rules read files from disk: the saved script instead of the open buffer, or other paths
     // a manifest or DSC resource layout names. Rules absent from the configuration run enabled.
     private static readonly string[] DiskReadingRules =
@@ -422,12 +424,19 @@ public static class RuleAnalysis
             return [];
 
         var settings = new SpecterSettings(options);
-        return analyzer.AnalyzeScript(ast, tokens, path)
+        var diagnostics = analyzer.AnalyzeScript(ast, tokens, path)
             .Where(diagnostic => diagnostic.Rule is { Name.Length: > 0 } rule && !settings.IsExcluded(rule.FullName, path))
             .Take(RuleProtocol.MaximumFindings)
-            .Select(diagnostic => new RuleFinding(
-                Math.Min(diagnostic.ScriptExtent.StartOffset, text.Length),
-                Math.Clamp(diagnostic.ScriptExtent.EndOffset, Math.Min(diagnostic.ScriptExtent.StartOffset, text.Length), text.Length),
+            .ToArray();
+        var nodes = FindRuleNodes(ast, diagnostics);
+        int budget = RuleProtocol.CorrectionPayloadBudget;
+        var findings = new RuleFinding[diagnostics.Length];
+        for (int i = 0; i < diagnostics.Length; i++)
+        {
+            var diagnostic = diagnostics[i];
+            int start = Math.Clamp(diagnostic.ScriptExtent.StartOffset, 0, text.Length);
+            findings[i] = new(
+                start, Math.Clamp(diagnostic.ScriptExtent.EndOffset, start, text.Length),
                 Truncate(diagnostic.Rule!.Name, RuleProtocol.MaximumCodeLength),
                 Truncate(diagnostic.Message ?? "", RuleProtocol.MaximumMessageLength),
                 diagnostic.Severity switch
@@ -435,8 +444,73 @@ public static class RuleAnalysis
                     DiagnosticSeverity.Information => 3,
                     DiagnosticSeverity.Warning => 2,
                     _ => 1,
-                }))
-            .ToArray();
+                }, nodes[i], GetRuleCorrections(diagnostic, text, ref budget));
+        }
+        return findings;
+    }
+
+    private static RuleAstReference[] FindRuleNodes(ScriptBlockAst root, ScriptDiagnostic[] diagnostics)
+    {
+        var references = new RuleAstReference[diagnostics.Length];
+        if (diagnostics.Length == 0)
+            return references;
+
+        var indexes = Enumerable.Range(0, diagnostics.Length)
+            .OrderBy(i => diagnostics[i].ScriptExtent.StartOffset);
+        using var nodes = root.FindAll(static _ => true, searchNestedScriptBlocks: true)
+            .OrderBy(static node => node.Extent.StartOffset).GetEnumerator();
+        var active = new PriorityQueue<Ast, int>();
+        bool more = nodes.MoveNext();
+        foreach (int i in indexes)
+        {
+            var diagnostic = diagnostics[i];
+            int offset = diagnostic.ScriptExtent.StartOffset;
+            // Extent-only rules (including whitespace rules) use the smallest node at the diagnostic start.
+            while (more && nodes.Current.Extent.StartOffset <= offset)
+            {
+                var node = nodes.Current;
+                active.Enqueue(node, node.Extent.EndOffset - node.Extent.StartOffset);
+                more = nodes.MoveNext();
+            }
+            while (active.TryPeek(out var node, out _) && node.Extent.EndOffset <= offset)
+                active.Dequeue();
+            Ast target = diagnostic is ScriptAstDiagnostic exact ? exact.Ast :
+                active.TryPeek(out var anchor, out _) ? anchor : root;
+            references[i] = new(target.Extent.StartOffset, target.Extent.EndOffset, target.GetType().Name);
+        }
+        return references;
+    }
+
+    private static RuleCorrection[] GetRuleCorrections(ScriptDiagnostic diagnostic, string text, ref int budget)
+    {
+        List<RuleCorrection> edits = [];
+        foreach (var correction in diagnostic.Corrections ?? [])
+        {
+            int start = correction.Extent.StartOffset;
+            int end = correction.Extent.EndOffset;
+            if (start < 0 || end < start || end > text.Length)
+            {
+                Console.Error.WriteLine("Specter returned an invalid rule correction extent.");
+                continue;
+            }
+            string replacement = correction.CorrectionText;
+            if (text.AsSpan(start, end - start).SequenceEqual(replacement))
+                continue;
+            string title = Truncate(string.IsNullOrWhiteSpace(correction.Description) ? diagnostic.Message : correction.Description,
+                RuleProtocol.MaximumMessageLength);
+            if (title.Length == 0 || replacement.Length > AnalysisProtocol.MaximumTextLength - (text.Length - (end - start)))
+                continue;
+            string? snippet = (correction as SnippetCorrection)?.SnippetText;
+            int remaining = budget - title.Length - 32 - replacement.Length;
+            int snippetLength = snippet?.Length ?? 0;
+            if (snippetLength > remaining)
+                continue;
+            budget = remaining - snippetLength;
+            edits.Add(new(start, end, replacement, title, snippet));
+            if (edits.Count == MaximumCorrectionsPerFinding)
+                break;
+        }
+        return [.. edits];
     }
 
     // Custom rules can return any text; the host rejects a whole reply with an oversized field.

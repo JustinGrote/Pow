@@ -12,6 +12,11 @@ public sealed partial class NativeServerTests
         var finding = Assert.Single(await SpecterDiagnosticsAsync(server, Uri));
         Assert.Equal("AvoidUsingCmdletAliases", finding.GetProperty("code").GetString());
         Assert.Equal(JsonSerializer.Serialize(Range(0, 0, 0, 3)), finding.GetProperty("range").GetRawText());
+        var data = finding.GetProperty("data");
+        var node = data.GetProperty("astNode");
+        Assert.Equal("StringConstantExpressionAst", node.GetProperty("kind").GetString());
+        Assert.Equal(finding.GetProperty("range").GetRawText(), node.GetProperty("range").GetRawText());
+        Assert.Equal("Get-ChildItem", Assert.Single(data.GetProperty("corrections").EnumerateArray()).GetProperty("newText").GetString());
 
         await server.SendAsync("textDocument/didChange", null, new
         {
@@ -20,6 +25,86 @@ public sealed partial class NativeServerTests
         });
         Assert.Empty(await SpecterDiagnosticsAsync(server, Uri));
         await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task SpecterWhitespaceCorrectionUsesCurrentVersionAndNegotiatedPositions()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync(positionEncodings: ["utf-8"]);
+        var textDocument = new { uri = Uri };
+        const string text = "$null = @'\r\npreserve  \r\n'@\r\n# \U0001F600  \r\n";
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { uri = Uri, version = 1, text, languageId = "powershell" } });
+        var finding = Assert.Single(await SpecterDiagnosticsAsync(server, Uri),
+            item => item.GetProperty("code").GetString() == "AvoidTrailingWhitespace");
+        var range = finding.GetProperty("range");
+        Assert.Equal(JsonSerializer.Serialize(Range(3, 6, 3, 8)), range.GetRawText());
+        var correction = Assert.Single(finding.GetProperty("data").GetProperty("corrections").EnumerateArray());
+        Assert.Equal(range.GetRawText(), correction.GetProperty("range").GetRawText());
+        Assert.Equal("", correction.GetProperty("newText").GetString());
+
+        var request = new { textDocument, range, context = new { diagnostics = new[] { finding }, only = new[] { "quickfix" } } };
+        var fix = Assert.Single((await server.RequestAsync("textDocument/codeAction", request)).EnumerateArray());
+        Assert.Equal(correction.GetProperty("title").GetString(), fix.GetProperty("title").GetString());
+        var change = Assert.Single(fix.GetProperty("edit").GetProperty("documentChanges").EnumerateArray());
+        Assert.Equal(1, change.GetProperty("textDocument").GetProperty("version").GetInt32());
+        var edit = Assert.Single(change.GetProperty("edits").EnumerateArray());
+        Assert.Equal(range.GetRawText(), edit.GetProperty("range").GetRawText());
+        Assert.Equal("", edit.GetProperty("newText").GetString());
+
+        await server.SendAsync("textDocument/didChange", null, new
+        {
+            textDocument = new { uri = Uri, version = 2 },
+            contentChanges = new[] { new { text = text + "# new line\r\n" } },
+        });
+        Assert.Empty((await server.RequestAsync("textDocument/codeAction", request)).EnumerateArray());
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task SpecterAndDelimiterQuickFixesCoexistOnPartialParse()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        await server.SendAsync("textDocument/didOpen", null, new
+        {
+            textDocument = new { uri = Uri, version = 1, languageId = "powershell", text = "gci\nif ($true) {" },
+        });
+        var actions = await server.RequestAsync("textDocument/codeAction", new
+        {
+            textDocument = new { uri = Uri }, range = Range(0, 0, 1, 12), context = new { only = new[] { "quickfix" } },
+        });
+        Assert.Equal(new[] { "Replace gci with Get-ChildItem", "Insert closing brace at end of file" },
+            actions.EnumerateArray().Select(action => action.GetProperty("title").GetString()));
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task MisleadingBacktickQuickFixRemovesOnlyTheSpacesAfterTheBacktick()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        const string header = "$null = @'\r\npreserve `  \r\n'@\r\n";
+        const string text = header + "Write-Output `  \r\n  42\r\n";
+        await server.SendAsync("textDocument/didOpen", null, new
+        {
+            textDocument = new { uri = Uri, version = 1, languageId = "powershell", text },
+        });
+        var edits = await RequestSpecterQuickFixEditsAsync(server, Uri, "MisleadingBacktick");
+        Assert.Equal(header + "Write-Output `\r\n  42\r\n", ApplyFormattingEdits(text, edits));
+        await server.ShutdownAsync();
+    }
+
+    private static async Task<JsonElement> RequestSpecterQuickFixEditsAsync(NativeServer server, string uri, string code)
+    {
+        var finding = Assert.Single(await SpecterDiagnosticsAsync(server, uri), item => item.GetProperty("code").GetString() == code);
+        var action = Assert.Single((await server.RequestAsync("textDocument/codeAction", new
+        {
+            textDocument = new { uri }, range = finding.GetProperty("range"),
+            context = new { diagnostics = new[] { finding }, only = new[] { "quickfix" } },
+        })).EnumerateArray());
+        return Assert.Single(action.GetProperty("edit").GetProperty("documentChanges").EnumerateArray()).GetProperty("edits");
     }
 
     [Fact]

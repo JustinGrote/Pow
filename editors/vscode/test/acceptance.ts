@@ -538,6 +538,27 @@ suite("PowerShell in VS Code", () => {
     });
   }
 
+  test("applies a Specter trailing whitespace quick fix", async () => {
+    const document = await workspace.openTextDocument({ language: "powershell", content: "# tidy me  \n" });
+    const reported = diagnosticsWhen(document.uri, count => count > 0, specterDiagnostics);
+    await window.showTextDocument(document);
+    try {
+      await reported;
+      const finding = specterDiagnostics(document.uri).find(diagnostic => diagnostic.code === "AvoidTrailingWhitespace");
+      assert.ok(finding);
+      const actions = await commands.executeCommand<CodeAction[]>("vscode.executeCodeActionProvider",
+        document.uri, finding.range, CodeActionKind.QuickFix.value);
+      const fix = actions.find(action => action.edit);
+      assert.ok(fix?.edit);
+      const cleared = diagnosticsWhen(document.uri, count => count === 0, specterDiagnostics);
+      assert.ok(await workspace.applyEdit(fix.edit));
+      await cleared;
+      assert.equal(document.getText(), "# tidy me\n");
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
   test("adds editable comment-based help to the selected function", async () => {
     const source = "function Get-HelpTarget {}\n";
     const document = await workspace.openTextDocument({ language: "powershell", content: source });
