@@ -50,9 +50,11 @@ internal sealed class SpecterSettings
         }
         editor = options?.EditorConfig ?? new(StringComparer.OrdinalIgnoreCase);
         var configuredPreset = settings.GetValue("Preset", StringComparison.OrdinalIgnoreCase);
-        if (configuredPreset is not null && configuredPreset.Type is not (JTokenType.String or JTokenType.Null))
+        if (configuredPreset is not null && configuredPreset.Type is not JTokenType.String)
             throw new InvalidDataException("Specter Preset must be a string.");
-        preset = Preset(configuredPreset?.Value<string>() is { Length: > 0 } name ? name : fallbackPreset);
+        if (configuredPreset is not null && string.IsNullOrEmpty(configuredPreset.Value<string>()))
+            throw new InvalidDataException("Specter Preset must be OTBS, Allman, or Stroustrup.");
+        preset = Preset(configuredPreset is not null ? configuredPreset.Value<string>() : fallbackPreset);
     }
 
     // Brace and whitespace settings from PSScriptAnalyzer's CodeFormattingOTBS, Allman, and Stroustrup presets.

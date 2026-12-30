@@ -291,9 +291,13 @@ Describe 'PowerShell AST analysis' {
             }[$Expected]
         }
 
-        It 'reports an unknown preset' {
-            $specter = [PowerShellLsp.Worker.SpecterOptions]::new('{"Preset":"Banner"}', $false, $null, $null)
-            $options = [PowerShellLsp.Worker.FormatOptions]::new(4, $true, $null, $false, $null, $specter, $null)
+        It 'reports an invalid preset <Configuration> instead of using the editor fallback' -ForEach @(
+            @{ Configuration = '{"Preset":"Banner"}' }
+            @{ Configuration = '{"Preset":""}' }
+            @{ Configuration = '{"Preset":null}' }
+        ) {
+            $specter = [PowerShellLsp.Worker.SpecterOptions]::new($Configuration, $false, $null, $null)
+            $options = [PowerShellLsp.Worker.FormatOptions]::new(4, $true, $null, $false, $null, $specter, 'OTBS')
             [Pow.Module.RuleAnalysis]::FormatBuiltin("if (`$true) {}`n", $options).Error | Should -Not -BeNullOrEmpty
         }
     }
