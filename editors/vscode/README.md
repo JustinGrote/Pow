@@ -68,7 +68,7 @@ Press **F8** in a PowerShell editor, or choose **Run Selection** from its contex
 
 The shared terminal loads the normal PowerShell console profiles by default. Set `pow.loadTerminalProfiles` to `false` before opening it to skip them. PowerShell can load modules and run custom completers in either live mode. A slow completer can delay the terminal prompt even after the editor falls back to static suggestions. Restricted Mode never uses live completion.
 
-Run `$psEditor.Workspace.OpenFile('./example.ps1')` in the shared terminal to open an existing local file in VS Code. Paths are literal and relative to the terminal's current directory. Other `$psEditor` operations, network paths, and non-filesystem providers are not supported.
+The shared terminal defines `$psEditor` with the same shape as the PowerShell extension's object. For example, `$psEditor.Workspace.OpenFile('./example.ps1')` opens an existing local file, `$psEditor.GetEditorContext().CurrentFile.InsertText('text')` replaces the selection in the active editor, and `$psEditor.Window.ShowInformationMessage('done')` shows a notification. `Workspace` also has `NewFile`, `CloseFile`, `SaveFile`, `Path`, and `Paths`; `Window` has warning, error, and status bar messages; the editor context has `SelectedRange`, `CursorPosition`, `SetSelection`, `GetText`, `Save`, and `SaveAs`. Positions are 1-based. A context is a snapshot, so get a new one after each edit; edits to a buffer that changed since then fail. Paths are literal and relative to the terminal's current directory. `Register-EditorCommand`, network paths, and non-filesystem providers are not supported.
 
 ## Debug a saved script
 

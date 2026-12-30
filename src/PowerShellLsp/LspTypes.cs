@@ -6,7 +6,7 @@ using StreamJsonRpc.Protocol;
 internal sealed record InitializeParams(ClientCapabilities Capabilities, string? RootUri, WorkspaceFolder[]? WorkspaceFolders,
     JsonElement InitializationOptions);
 internal sealed record ClientCapabilities(GeneralClientCapabilities? General, DocumentClientCapabilities? TextDocument,
-    WorkspaceClientCapabilities? Workspace, WindowClientCapabilities? Window);
+    WorkspaceClientCapabilities? Workspace, WindowClientCapabilities? Window, JsonElement Experimental = default);
 internal sealed record GeneralClientCapabilities(string[]? PositionEncodings);
 internal sealed record DocumentClientCapabilities(DiagnosticClientCapabilities? Diagnostic,
     PublishDiagnosticClientCapabilities? PublishDiagnostics, CodeActionClientCapabilities? CodeAction,
@@ -38,7 +38,7 @@ internal sealed record WindowClientCapabilities(ShowDocumentClientCapabilities? 
 internal sealed record ShowDocumentClientCapabilities(bool Support);
 internal sealed record WorkspaceClientCapabilities(WorkspaceEditClientCapabilities? WorkspaceEdit,
     FileOperationsClientCapabilities? FileOperations, WorkspaceDiagnosticClientCapabilities? Diagnostics,
-    SemanticTokensWorkspaceClientCapabilities? SemanticTokens);
+    SemanticTokensWorkspaceClientCapabilities? SemanticTokens, bool ApplyEdit = false);
 internal sealed record SemanticTokensWorkspaceClientCapabilities(bool RefreshSupport);
 internal sealed record WorkspaceDiagnosticClientCapabilities(bool RefreshSupport);
 internal sealed record FileOperationsClientCapabilities(bool WillRename);
@@ -240,6 +240,18 @@ internal sealed record TextEdit(LspRange Range, string NewText) : DocumentEdit(R
 internal sealed record CompletionSessionParams(string? PipeName, string? Secret, bool Isolated, double? TimeoutSeconds = null);
 internal sealed record RunspaceRulesParams(bool Enabled, string[]? RulePaths);
 internal sealed record EditorSessionParams(string? PipeName, string? TokenHash);
+/// <summary>The parameters of the server-to-client <c>powershell/editorRequest</c> request.</summary>
+internal sealed record EditorRequestParams(string Kind, string Session,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Uri = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TargetUri = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Text = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LspRange? Range = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Timeout = null);
+internal sealed record EditorRequestResult(string? Status, EditorContextResult? Context);
+internal sealed record EditorContextResult(string Uri, string? LanguageId, int Version, string Text, LspRange Selection,
+    Position Cursor);
+internal sealed record ShowMessageParams(int Type, string Message);
+internal sealed record ApplyWorkspaceEditResult(bool Applied);
 internal sealed record CodeActionOptions(string[] CodeActionKinds,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CodeActionKindDocumentation[]? Documentation);
 internal sealed record CodeActionKindDocumentation(string Kind, LspCommand Command);
@@ -323,6 +335,10 @@ internal sealed record SnippetString(string Value)
 [JsonSerializable(typeof(CompletionSessionParams))]
 [JsonSerializable(typeof(RunspaceRulesParams))]
 [JsonSerializable(typeof(EditorSessionParams))]
+[JsonSerializable(typeof(EditorRequestParams))]
+[JsonSerializable(typeof(EditorRequestResult))]
+[JsonSerializable(typeof(ShowMessageParams))]
+[JsonSerializable(typeof(ApplyWorkspaceEditResult))]
 [JsonSerializable(typeof(CodeActionParams))]
 [JsonSerializable(typeof(CodeAction[]))]
 [JsonSerializable(typeof(CommonErrorData))]
