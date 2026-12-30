@@ -15,13 +15,15 @@ internal sealed class SpecterSettings
     private readonly JObject settings;
     private readonly Dictionary<string, JObject> rules;
     private readonly Dictionary<string, string> editor;
+    private readonly Dictionary<string, JObject>? preset;
     private static readonly JsonSerializer Serializer = JsonSerializer.Create(new JsonSerializerSettings
     {
         Converters = { new StringEnumConverter() },
         ReferenceLoopHandling = ReferenceLoopHandling.Ignore,
     });
 
-    internal SpecterSettings(SpecterOptions? options)
+    // The fallback preset comes from the editor and applies only when the configuration names none.
+    internal SpecterSettings(SpecterOptions? options, string? fallbackPreset = null)
     {
         settings = new();
         if (options?.Text is { } text)
@@ -47,6 +49,41 @@ internal sealed class SpecterSettings
                     throw new InvalidDataException($"Specter rule '{property.Name}' must be an object."));
         }
         editor = options?.EditorConfig ?? new(StringComparer.OrdinalIgnoreCase);
+        var configuredPreset = settings.GetValue("Preset", StringComparison.OrdinalIgnoreCase);
+        if (configuredPreset is not null && configuredPreset.Type is not (JTokenType.String or JTokenType.Null))
+            throw new InvalidDataException("Specter Preset must be a string.");
+        preset = Preset(configuredPreset?.Value<string>() is { Length: > 0 } name ? name : fallbackPreset);
+    }
+
+    // Brace and whitespace settings from PSScriptAnalyzer's CodeFormattingOTBS, Allman, and Stroustrup presets.
+    // Indentation size and tabs stay with the editor and EditorConfig.
+    private static Dictionary<string, JObject>? Preset(string? name)
+    {
+        if (string.IsNullOrEmpty(name))
+            return null;
+        (bool openOnSameLine, bool closeNewLineAfter) = name.ToUpperInvariant() switch
+        {
+            "OTBS" => (true, false),
+            "ALLMAN" => (false, true),
+            "STROUSTRUP" => (true, true),
+            _ => throw new InvalidDataException("Specter Preset must be OTBS, Allman, or Stroustrup."),
+        };
+        return new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["PS/PlaceOpenBrace"] = new() { ["OnSameLine"] = openOnSameLine, ["NewLineAfter"] = true, ["IgnoreOneLineBlock"] = true },
+            ["PS/PlaceCloseBrace"] = new()
+            {
+                ["NewLineAfter"] = closeNewLineAfter, ["IgnoreOneLineBlock"] = true, ["NoEmptyLineBefore"] = false,
+            },
+            ["PS/UseConsistentIndentation"] = new() { ["PipelineIndentation"] = "IncreaseIndentationForFirstPipeline" },
+            ["PS/UseConsistentWhitespace"] = new()
+            {
+                ["CheckInnerBrace"] = true, ["CheckOpenBrace"] = true, ["CheckOpenParen"] = true, ["CheckOperator"] = true,
+                ["CheckPipe"] = true, ["CheckPipeForRedundantWhitespace"] = false, ["CheckSeparator"] = true,
+                ["CheckParameter"] = false,
+            },
+            ["PS/AlignAssignmentStatement"] = new() { ["CheckHashtable"] = true },
+        };
     }
 
     internal bool BuiltinsDisabled => string.Equals(
@@ -92,6 +129,10 @@ internal sealed class SpecterSettings
             else
                 value["Common"] = new JObject { ["Enable"] = enabled };
         }
+
+        // Preset options don't enable rules; they only choose the style of rules that run.
+        if (preset is not null && type != typeof(CommonConfiguration) && preset.TryGetValue(name, out var styled))
+            value.Merge(styled);
 
         if (configured is not null)
         {

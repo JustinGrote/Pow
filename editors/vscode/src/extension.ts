@@ -171,6 +171,11 @@ export async function activate(context: ExtensionContext): Promise<void> {
         void window.showErrorMessage(`Pow could not apply Specter settings: ${String(error)}`);
       });
     }
+    if (event.affectsConfiguration("pow.formatting")) {
+      void publishHighlightingSettings().catch((error: unknown) => {
+        void window.showErrorMessage(`Pow could not apply the formatting setting: ${String(error)}`);
+      });
+    }
   }));
   context.subscriptions.push(workspace.onDidOpenTextDocument(document => {
     if (document.languageId === "powershell") {
@@ -319,6 +324,7 @@ function highlightingSettings() {
   return {
     semanticHighlightingParser: workspace.getConfiguration("pow").get("semanticHighlighting.usePowerShellParser", true),
     specterConfigurationPath: workspace.getConfiguration("pow").get("specter.configurationPath", ""),
+    formattingPreset: workspace.getConfiguration("pow").get("formatting.preset", ""),
   };
 }
 

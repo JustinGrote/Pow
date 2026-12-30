@@ -86,6 +86,78 @@ public sealed partial class NativeServerTests
         finally { directory.Delete(true); }
     }
 
+    private const string PresetScript = "if ($true)\n{\nWrite-Output 1\n}\nelse {\nWrite-Output 2\n}\n";
+    private const string OtbsFormatted = "if ($true) {\n    Write-Output 1\n} else {\n    Write-Output 2\n}\n";
+    private const string AllmanFormatted = "if ($true)\n{\n    Write-Output 1\n}\nelse\n{\n    Write-Output 2\n}\n";
+    private const string StroustrupFormatted = "if ($true) {\n    Write-Output 1\n}\nelse {\n    Write-Output 2\n}\n";
+
+    [Theory]
+    [InlineData("specter.json", """{"Preset":"OTBS"}""", OtbsFormatted)]
+    [InlineData("specter.json", """{"Preset":"allman"}""", AllmanFormatted)]
+    [InlineData("specter.psd1", "@{ Preset = 'Stroustrup' }", StroustrupFormatted)]
+    public async Task FormattingAppliesSpecterPreset(string name, string configuration, string expected)
+    {
+        var directory = Directory.CreateTempSubdirectory("pow-specter-preset-");
+        try
+        {
+            string uri = new Uri(Path.Combine(directory.FullName, "example.ps1")).AbsoluteUri;
+            await File.WriteAllTextAsync(Path.Combine(directory.FullName, name), configuration);
+            await using var server = new NativeServer();
+            await server.InitializeAsync(rootUri: new Uri(directory.FullName).AbsoluteUri);
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri, version = 1, languageId = "powershell", text = PresetScript } });
+            Assert.Equal(expected, await FormatPresetScriptAsync(server, uri));
+            await server.ShutdownAsync();
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
+    public async Task FormattingPresetSettingYieldsToSpecterPresetAndRuleSettings()
+    {
+        var directory = Directory.CreateTempSubdirectory("pow-specter-preset-setting-");
+        try
+        {
+            string uri = new Uri(Path.Combine(directory.FullName, "example.ps1")).AbsoluteUri;
+            await using var server = new NativeServer();
+            await server.InitializeAsync(rootUri: new Uri(directory.FullName).AbsoluteUri,
+                initializationOptions: new { formattingPreset = "Allman" });
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { uri, version = 1, languageId = "powershell", text = PresetScript } });
+            Assert.Equal(AllmanFormatted, await FormatPresetScriptAsync(server, uri));
+            await server.SendAsync("workspace/didChangeConfiguration", null, new { settings = new { formattingPreset = "otbs" } });
+            Assert.Equal(OtbsFormatted, await FormatPresetScriptAsync(server, uri));
+
+            string settings = Path.Combine(directory.FullName, "specter.json");
+            await File.WriteAllTextAsync(settings, """{"Preset":"Stroustrup"}""");
+            Assert.Equal(StroustrupFormatted, await FormatPresetScriptAsync(server, uri));
+            await File.WriteAllTextAsync(settings, """{"Rules":{"PS/PlaceOpenBrace":{"OnSameLine":false}}}""");
+            Assert.Equal("if ($true)\n{\n    Write-Output 1\n} else\n{\n    Write-Output 2\n}\n",
+                await FormatPresetScriptAsync(server, uri));
+            await File.WriteAllTextAsync(settings, """{"Preset":"OTBS","Rules":{"PS/PlaceCloseBrace":{"NewLineAfter":true}}}""");
+            Assert.Equal(StroustrupFormatted, await FormatPresetScriptAsync(server, uri));
+            await server.SendAsync("workspace/didChangeConfiguration", null, new { settings = new { formattingPreset = "" } });
+            File.Delete(settings);
+            Assert.Equal(StroustrupFormatted, await FormatPresetScriptAsync(server, uri));
+
+            await File.WriteAllTextAsync(settings, """{"Preset":"K&R"}""");
+            await server.SendAsync("textDocument/formatting", 100, new
+            {
+                textDocument = new { uri }, options = new { tabSize = 4, insertSpaces = true },
+            });
+            Assert.Equal(-32803, (await ReadResponseAsync(server, 100)).GetProperty("error").GetProperty("code").GetInt32());
+            await server.ShutdownAsync();
+        }
+        finally { directory.Delete(true); }
+    }
+
+    private static async Task<string> FormatPresetScriptAsync(NativeServer server, string uri) =>
+        ApplyFormattingEdits(PresetScript, await server.RequestAsync("textDocument/formatting", new
+        {
+            textDocument = new { uri },
+            options = new { tabSize = 4, insertSpaces = true },
+        }));
+
     [Fact]
     public async Task SpecterExplicitPathOverridesDiscoveryAndReportsInvalidFormattingConfiguration()
     {
