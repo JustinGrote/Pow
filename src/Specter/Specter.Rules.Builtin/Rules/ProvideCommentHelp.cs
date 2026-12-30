@@ -69,7 +69,7 @@ namespace Specter.Rules.Builtin.Rules
                 }
 
                 IScriptExtent nameExtent = GetFunctionNameExtent(funcAst, tokens);
-                var corrections = BuildCorrection(funcAst, nameExtent);
+                var corrections = BuildCorrection(funcAst);
 
                 yield return CreateDiagnostic(
                     string.Format(CultureInfo.CurrentCulture, Strings.ProvideCommentHelpError, funcAst.Name),
@@ -180,11 +180,14 @@ namespace Specter.Rules.Builtin.Rules
             }
         }
 
-        private IReadOnlyList<Correction> BuildCorrection(FunctionDefinitionAst funcAst, IScriptExtent nameExtent)
+        private IReadOnlyList<Correction>? BuildCorrection(FunctionDefinitionAst funcAst)
         {
+            if (funcAst.Extent.StartScriptPosition.GetFullScript() is not { } scriptText)
+                return null;
+
             var parameters = GetParameters(funcAst);
             string helpText = BuildHelpText(parameters, funcAst);
-            IScriptExtent correctionExtent = GetCorrectionExtent(funcAst, nameExtent);
+            IScriptExtent correctionExtent = GetCorrectionExtent(funcAst, scriptText);
             return new[] { new Correction(correctionExtent, helpText, "Add comment-based help") };
         }
 
@@ -293,29 +296,14 @@ namespace Specter.Rules.Builtin.Rules
             return sb.ToString();
         }
 
-        private IScriptExtent GetCorrectionExtent(FunctionDefinitionAst funcAst, IScriptExtent nameExtent)
+        private IScriptExtent GetCorrectionExtent(FunctionDefinitionAst funcAst, string scriptText)
         {
             string placement = Configuration.Placement ?? "before";
-
-            if (string.Equals(placement, "begin", StringComparison.OrdinalIgnoreCase))
-            {
-                IScriptExtent bodyExtent = funcAst.Body.Extent;
-                return new MissingModuleManifestField.ScriptExtent(
-                    new MissingModuleManifestField.ScriptPosition(bodyExtent.File!, bodyExtent.StartLineNumber, bodyExtent.StartColumnNumber),
-                    new MissingModuleManifestField.ScriptPosition(bodyExtent.File!, bodyExtent.StartLineNumber, bodyExtent.StartColumnNumber + 1));
-            }
-
-            if (string.Equals(placement, "end", StringComparison.OrdinalIgnoreCase))
-            {
-                IScriptExtent bodyExtent = funcAst.Body.Extent;
-                return new MissingModuleManifestField.ScriptExtent(
-                    new MissingModuleManifestField.ScriptPosition(bodyExtent.File!, bodyExtent.EndLineNumber, bodyExtent.EndColumnNumber - 1),
-                    new MissingModuleManifestField.ScriptPosition(bodyExtent.File!, bodyExtent.EndLineNumber, bodyExtent.EndColumnNumber - 1));
-            }
-
-            return new MissingModuleManifestField.ScriptExtent(
-                new MissingModuleManifestField.ScriptPosition(funcAst.Extent.File!, funcAst.Extent.StartLineNumber, funcAst.Extent.StartColumnNumber),
-                new MissingModuleManifestField.ScriptPosition(funcAst.Extent.File!, funcAst.Extent.StartLineNumber, funcAst.Extent.StartColumnNumber));
+            bool begin = string.Equals(placement, "begin", StringComparison.OrdinalIgnoreCase);
+            int offset = begin ? funcAst.Body.Extent.StartOffset :
+                string.Equals(placement, "end", StringComparison.OrdinalIgnoreCase) ? funcAst.Body.Extent.EndOffset - 1 :
+                funcAst.Extent.StartOffset;
+            return ScriptExtent.FromOffsets(scriptText, funcAst.Extent.File, offset, begin ? offset + 1 : offset);
         }
 
         private static IReadOnlyList<string> GetParameters(FunctionDefinitionAst funcAst)

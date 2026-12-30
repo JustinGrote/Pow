@@ -6,6 +6,7 @@ internal sealed class TextSnapshot(int version, string text, PositionEncoding en
     private readonly PositionMap? positionMap = PositionMap.Create(text, encoding);
     private PositionEncoding Encoding => encoding;
     internal int Version => version;
+    internal Guid DiagnosticSnapshotId { get; } = Guid.NewGuid();
     internal string Text => text;
     internal CancellationTokenSource Obsolete { get; } = new();
     internal Task<AnalysisResponse>? Analysis { get; set; }

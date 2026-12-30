@@ -11,15 +11,20 @@ public sealed partial record RuleRequest(int Version, string Text, string? Path,
 public sealed partial record RuleReply(int Version, RuleFinding[] Findings, string? Error = null);
 
 /// <summary>A rule result with UTF-16 offsets and an LSP severity (1 error, 2 warning, 3 information).</summary>
-public sealed record RuleFinding(int Start, int End, string Code, string Message, int Severity);
+public sealed record RuleFinding(int Start, int End, string Code, string Message, int Severity,
+    RuleAstReference? AstNode, RuleCorrection[] Corrections);
+
+public sealed record RuleAstReference(int Start, int End, string Kind);
+public sealed record RuleCorrection(int Start, int End, string NewText, string Title);
 
 public static class RuleProtocol
 {
-    public const int Version = 3;
+    public const int Version = 4;
     public const int MaximumRulePaths = 64;
     public const int MaximumFindings = 4096;
     public const int MaximumCodeLength = 512;
     public const int MaximumMessageLength = 8192;
+    public const int CorrectionPayloadBudget = 256 * 1024;
     private static readonly MessagePackSerializer Serializer = new();
 
     public static Task SendAsync(Stream stream, RuleRequest request, CancellationToken token) =>
@@ -46,9 +51,14 @@ public static class RuleProtocol
             ?? throw new EndOfStreamException("No PowerShell rule response was received.");
         var reply = Serializer.Deserialize<RuleReply>(frame);
         if (reply is not { Version: Version, Findings.Length: <= MaximumFindings } || reply.Error is { Length: > MaximumMessageLength } ||
-            reply.Findings.Any(static item => item is not { Start: >= 0, Code.Length: > 0 and <= MaximumCodeLength, Message.Length: <= MaximumMessageLength, Severity: >= 1 and <= 4 } ||
-                item.End < item.Start || item.End > AnalysisProtocol.MaximumTextLength))
+            reply.Findings.Any(static item => item is not { Code.Length: > 0 and <= MaximumCodeLength, Message.Length: <= MaximumMessageLength, Severity: >= 1 and <= 4, Corrections: not null } ||
+                !ValidRange(item.Start, item.End) ||
+                item.AstNode is { } node && (!ValidRange(node.Start, node.End) || node.Kind is not { Length: > 0 and <= MaximumCodeLength }) ||
+                item.Corrections.Any(static edit => edit is not { NewText.Length: <= CorrectionPayloadBudget, Title.Length: > 0 and <= MaximumMessageLength } ||
+                    !ValidRange(edit.Start, edit.End))))
             throw new InvalidDataException("Invalid PowerShell rule response.");
         return reply;
     }
+
+    private static bool ValidRange(int start, int end) => start >= 0 && end >= start && end <= AnalysisProtocol.MaximumTextLength;
 }

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using PowerShellLsp.Worker;
 using StreamJsonRpc;
 
@@ -46,9 +47,33 @@ internal sealed partial class LanguageServer
         if (!wantFix && !wantHelp)
             return [];
 
-        var (help, fix) = await WithAnalysisAsync(new(value.TextDocument), (document, result) =>
-            (wantHelp && result.Diagnostics.Length == 0 ? AddCommentHelp(value, document, result) : null,
-             wantFix ? GetClosingDelimiterFix(value, document, result) : null), cancellationToken);
+        var (document, obsolete, help, fix, rules) = await WithAnalysisAsync(new(value.TextDocument), (document, result) =>
+            (document, document.Obsolete.Token,
+             wantHelp && result.Diagnostics.Length == 0 ? AddCommentHelp(value, document, result) : null,
+             wantFix ? GetClosingDelimiterFix(value, document, result) : null,
+             wantFix && result.Diagnostics.Length == 0
+                ? AnalyzeRules(document, LocalPath(value.TextDocument.Uri), document.Obsolete.Token) : null), cancellationToken);
+        if (rules is not null)
+        {
+            try
+            {
+                var findings = await rules.WaitAsync(cancellationToken);
+                lock (documents)
+                {
+                    if (obsolete.IsCancellationRequested)
+                        throw new LocalRpcException("The PowerShell document changed.") { ErrorCode = -32801 };
+                    if (document.Rules == rules)
+                    {
+                        var fixes = GetRuleFixes(value, document, findings);
+                        return help is null ? [.. fixes] : [help, .. fixes];
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (obsolete.IsCancellationRequested)
+            {
+                throw new LocalRpcException("The PowerShell document changed.") { ErrorCode = -32801 };
+            }
+        }
         if (help is not null)
             return [help];
         if (fix is null)
@@ -72,6 +97,31 @@ internal sealed partial class LanguageServer
     private static bool IncludesActionKind(string[]? only, string kind) =>
         only is null || Array.Exists(only, prefix => prefix.Length == 0 || kind == prefix ||
             kind.StartsWith(prefix + ".", StringComparison.Ordinal));
+
+    private static IEnumerable<CodeAction> GetRuleFixes(CodeActionParams request, TextSnapshot document, RuleFinding[] findings)
+    {
+        int start = RequestOffset(document, request.Range.Start);
+        int end = RequestOffset(document, request.Range.End);
+        if (end < start)
+            yield break;
+        foreach (var finding in findings)
+        {
+            if (finding.Corrections.Length == 0 || finding.End < start || finding.Start > end)
+                continue;
+            var diagnostic = GetRuleDiagnostic(document, finding);
+            if (request.Context.Diagnostics is { Length: > 0 } context &&
+                !Array.Exists(context, item => item.Source == diagnostic.Source && item.Range == diagnostic.Range &&
+                    item.Code.ValueKind == JsonValueKind.String && item.Code.GetString() == diagnostic.Code &&
+                    (item.Data.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ||
+                     item.Data.ValueKind == JsonValueKind.Object && item.Data.TryGetProperty("snapshotId", out var id) &&
+                     id.ValueKind == JsonValueKind.String && id.TryGetGuid(out var snapshot) && snapshot == document.DiagnosticSnapshotId)))
+                continue;
+
+            foreach (var correction in diagnostic.Data!.Corrections)
+                yield return new(correction.Title, QuickFixKind, [diagnostic],
+                    new([new(new(request.TextDocument.Uri, document.Version), [new TextEdit(correction.Range, correction.NewText)])]));
+        }
+    }
 
     private CodeAction? AddCommentHelp(CodeActionParams request, TextSnapshot document, AnalysisResponse result)
     {

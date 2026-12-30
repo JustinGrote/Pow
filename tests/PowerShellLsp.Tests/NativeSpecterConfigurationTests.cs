@@ -116,6 +116,33 @@ public sealed partial class NativeServerTests
     }
 
     [Fact]
+    public async Task SpecterBraceCorrectionUsesItsOwnRangeAndPreservesCrlf()
+    {
+        var directory = Directory.CreateTempSubdirectory("pow-brace-correction-");
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(directory.FullName, "specter.json"),
+                """{"Rules":{"PS/PlaceOpenBrace":{"Enable":true,"NewLineAfter":true}}}""");
+            string uri = new Uri(Path.Combine(directory.FullName, "sample.ps1")).AbsoluteUri;
+            await using var server = new NativeServer();
+            await server.InitializeAsync(rootUri: new Uri(directory.FullName).AbsoluteUri);
+            await server.SendAsync("textDocument/didOpen", null, new
+            {
+                textDocument = new { uri, version = 1, languageId = "powershell", text = "if ($true) { 42\r\n}\r\n" },
+            });
+            var finding = Assert.Single(await SpecterDiagnosticsAsync(server, uri),
+                item => item.GetProperty("code").GetString() == "PlaceOpenBrace");
+            Assert.Equal(JsonSerializer.Serialize(Range(0, 11, 0, 12)), finding.GetProperty("range").GetRawText());
+            var correction = Assert.Single(finding.GetProperty("data").GetProperty("corrections").EnumerateArray());
+            Assert.Contains("new line after open brace", correction.GetProperty("title").GetString());
+            Assert.Equal(JsonSerializer.Serialize(Range(0, 12, 0, 12)), correction.GetProperty("range").GetRawText());
+            Assert.Equal("\r\n", correction.GetProperty("newText").GetString());
+            await server.ShutdownAsync();
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
     public async Task EditorConfigCanDisableTrailingWhitespaceRuleAndFormatting()
     {
         var directory = Directory.CreateTempSubdirectory("pow-editorconfig-trim-");

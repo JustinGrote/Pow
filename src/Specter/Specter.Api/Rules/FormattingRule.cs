@@ -40,6 +40,9 @@ namespace Specter.Rules
             string scriptContent = ast.Extent.Text;
             IScriptEditor editor = CreateEditor();
             IReadOnlyList<ScriptEdit> edits = editor.GetEdits(scriptContent, ast, tokens, scriptPath);
+            int newlineStart = scriptContent.AsSpan().IndexOfAny('\r', '\n');
+            string newline = newlineStart < 0 ? Environment.NewLine : scriptContent[newlineStart] == '\n' ? "\n" :
+                newlineStart + 1 < scriptContent.Length && scriptContent[newlineStart + 1] == '\n' ? "\r\n" : "\r";
 
             for (int i = 0; i < edits.Count; i++)
             {
@@ -47,7 +50,7 @@ namespace Specter.Rules
                 string message = GetDiagnosticMessage(edit, scriptContent);
 
                 ScriptExtent editExtent = ScriptExtent.FromOffsets(scriptContent, scriptPath, edit.StartOffset, edit.EndOffset);
-                var correction = new Correction(editExtent, edit.NewText, message);
+                var correction = new Correction(editExtent, edit.NewText.ReplaceLineEndings(newline), message);
 
                 ScriptExtent diagnosticExtent = edit.HasDiagnosticExtent
                     ? ScriptExtent.FromOffsets(scriptContent, scriptPath, edit.DiagnosticStartOffset, edit.DiagnosticEndOffset)

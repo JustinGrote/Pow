@@ -26,11 +26,21 @@ namespace Specter.Rules.Builtin.Rules
                 throw new ArgumentNullException(nameof(ast));
             }
 
-            string[] lines = ast.Extent.Text.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None);
+            string text = ast.Extent.Text;
+            string[] lines = text.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None);
+            int nextLineOffset = 0;
+            int tokenIndex = 0;
 
             for (int i = 0; i < lines.Length; i++)
             {
                 string line = lines[i];
+                int lineOffset = nextLineOffset;
+                nextLineOffset += line.Length;
+                if (nextLineOffset < text.Length)
+                {
+                    if (text[nextLineOffset++] == '\r' && nextLineOffset < text.Length && text[nextLineOffset] == '\n')
+                        nextLineOffset++;
+                }
 
                 if (line.Length == 0)
                 {
@@ -53,11 +63,21 @@ namespace Specter.Rules.Builtin.Rules
                 int startColumn = trailingStart + 1;
                 int endColumn = line.Length + 1;
                 string whitespaceText = line.Substring(trailingStart);
+                int startOffset = ast.Extent.StartOffset + lineOffset + trailingStart;
+                int endOffset = ast.Extent.StartOffset + lineOffset + line.Length;
+
+                while (tokenIndex < tokens.Count && tokens[tokenIndex].Extent.EndOffset <= startOffset)
+                    tokenIndex++;
+                // Inside a token or after a backtick, removing spaces can change the script's meaning.
+                if ((tokenIndex < tokens.Count && tokens[tokenIndex].Kind != TokenKind.Comment &&
+                     tokens[tokenIndex].Extent.StartOffset < endOffset) ||
+                    (trailingStart > 0 && line[trailingStart - 1] == '`'))
+                    continue;
 
                 var extent = new ScriptExtent(
                     whitespaceText,
-                    new ScriptPosition(string.Empty, scriptPath, line, 0, lineNumber, startColumn),
-                    new ScriptPosition(string.Empty, scriptPath, line, 0, lineNumber, endColumn));
+                    new ScriptPosition(text, scriptPath, line, startOffset, lineNumber, startColumn),
+                    new ScriptPosition(text, scriptPath, line, endOffset, lineNumber, endColumn));
 
                 var correction = new Correction(extent, string.Empty, Strings.AvoidTrailingWhitespaceError);
 

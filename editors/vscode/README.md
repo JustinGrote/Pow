@@ -42,7 +42,7 @@ Use **Rename Symbol** on a function declaration or its bare call in a script or 
 
 Use **Format Document** or **Format Selection** to apply Specter's runspace-free formatting rules, including indentation, whitespace, brace placement, casing, and trailing-whitespace cleanup. Indentation follows Specter settings, EditorConfig, or the editor's tab settings, in that order. Colliding rule corrections are applied in sequential, syntax-checked passes. Formatting uses static analysis and does not execute scripts or load modules; rules that require a PowerShell runspace are skipped.
 
-On a lone missing delimiter diagnostic, use **Quick Fix** to insert a closing brace, parenthesis, or index bracket at the end of the file. The server checks that the edit clears the error; review the placement before keeping it.
+Use **Quick Fix** on a Specter diagnostic to apply a correction when the rule provides one. On a lone missing delimiter diagnostic, **Quick Fix** can also insert a closing brace, parenthesis, or index bracket at the end of the file. The server checks that the delimiter edit clears the error; review the placement before keeping it.
 
 On the declaration name of a unique script-level function, choose **Refactor → Add comment-based help**. Fill in the synopsis and description, pressing **Tab** to move between the fields. The refactoring also offers a link to the PowerShell comment-based help guide. The action is not offered when existing comments or the declaration's placement make the edit uncertain.
 
