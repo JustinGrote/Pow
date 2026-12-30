@@ -22,6 +22,10 @@ bun run --cwd editors/vscode test:acceptance
 bun run --cwd docs build
 ```
 
+CI and `Test-Worktree.ps1` run the `trusted`, `restricted`, and `workspace-diagnostics`
+VS Code suites as separate jobs. Use `-Label trusted`, `-Label restricted`, or
+`-Label workspace-diagnostics` when reproducing one suite locally.
+
 On Windows, use the `.exe` path and set environment variables with `$env:`. Keep `module/` next to the executable. `POW_PWSH` optionally sets the path to the PowerShell executable.
 
 Building the host downloads pinned, prebuilt tree-sitter libraries and places them next to the executable; keep them there too. See [TreeSitter.targets](src/PowerShellLsp/TreeSitter.targets).

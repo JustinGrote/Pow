@@ -23,6 +23,7 @@ jobs:
             manifestSha256: aa81683b111314ff48083cd6cd757ef795683047fefc9d06412b36d93046b481
           - version: '7.7.1'
             manifestSha256: cafacbe60686c8cec1b024ca160050fe2441bcb8163aa16d65e10697d8eb0966
+        suite: [trusted, restricted, workspace-diagnostics]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -72,12 +73,14 @@ jobs:
           dotnet publish src/Pow -c Release -o artifacts/server/module/lib '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
       - name: Run tests against the published host
         id: xunit
+        if: ${{ matrix.suite == 'trusted' }}
         run: |
           $hostName = if ($IsWindows) { 'pow.exe' } else { 'pow' }
           $env:POW_TEST_SERVER = (Resolve-Path "./artifacts/server/$hostName").Path
           dotnet test tests/PowerShellLsp.Tests --results-directory ./artifacts/test-results --logger 'trx;LogFileName=xunit.trx' '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
       - name: Run PowerShell unit tests
         id: pester
+        if: ${{ matrix.suite == 'trusted' }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           & $env:POW_PWSH -NoProfile -Command {
@@ -88,19 +91,26 @@ jobs:
             }
           }
       - name: Package VS Code extension and build documentation
+        if: ${{ matrix.os == 'ubuntu-24.04' && matrix.powershell.version == '7.7.1' && matrix.suite == 'trusted' }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           pwsh -NoProfile -File scripts/Build-VSCodeExtension.ps1
           bun run --cwd docs build
+      - name: Package VS Code extension
+        if: ${{ !((matrix.os == 'ubuntu-24.04' && matrix.powershell.version == '7.7.1' && matrix.suite == 'trusted')) }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          pwsh -NoProfile -File scripts/Build-VSCodeExtension.ps1
       - name: Run acceptance against the installed VS Code extension
         id: vscode
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $env:POW_TEST_VSIX = (Resolve-Path ./artifacts/vscode/*.vsix).Path
+          $null = New-Item -ItemType Directory -Force -Path ./artifacts/test-results
           $env:POW_TEST_REPORT_DIR = (Resolve-Path ./artifacts/test-results).Path
-          pwsh -NoProfile -File scripts/Test-Worktree.ps1 -Suite VSCode -CodeVersion 1.151.1
+          pwsh -NoProfile -File scripts/Test-Worktree.ps1 -Suite VSCode -CodeVersion 1.151.1 -Label '${{ matrix.suite }}'
       - name: Report xUnit results
-        if: ${{ !cancelled() && steps.xunit.outcome != 'skipped' }}
+        if: ${{ !cancelled() && matrix.suite == 'trusted' && steps.xunit.outcome != 'skipped' }}
         uses: dorny/test-reporter@v3
         with:
           name: xUnit
@@ -108,7 +118,7 @@ jobs:
           path: artifacts/test-results/xunit.trx
           reporter: dotnet-trx
       - name: Report Pester results
-        if: ${{ !cancelled() && steps.pester.outcome != 'skipped' }}
+        if: ${{ !cancelled() && matrix.suite == 'trusted' && steps.pester.outcome != 'skipped' }}
         uses: dorny/test-reporter@v3
         with:
           name: Pester
@@ -119,11 +129,11 @@ jobs:
         if: ${{ !cancelled() && steps.vscode.outcome != 'skipped' }}
         uses: dorny/test-reporter@v3
         with:
-          name: VS Code
-          report-title: VS Code
+          name: VS Code (${{ matrix.suite }})
+          report-title: VS Code (${{ matrix.suite }})
           path: artifacts/test-results/vscode-*.json
           reporter: mocha-json
-      - if: matrix.powershell.version == '7.7.1'
+      - if: matrix.powershell.version == '7.7.1' && matrix.suite == 'trusted'
         uses: actions/upload-artifact@v7
         with:
           name: vscode-${{ matrix.os }}-pwsh-${{ matrix.powershell.version }}

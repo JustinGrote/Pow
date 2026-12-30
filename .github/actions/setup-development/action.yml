@@ -3,6 +3,16 @@ description: Install the project toolchain and development dependencies
 runs:
   using: composite
   steps:
+    - uses: actions/cache@v5
+      with:
+        path: |
+          ~/.nuget/packages
+          ~/.bun/install/cache
+          ~/.local/share/powershell/Modules/Pester/6.3.0
+          ~/Documents/PowerShell/Modules/Pester/6.3.0
+        key: ${{ runner.os }}-development-${{ hashFiles('**/*.csproj', '**/*.props', '**/*.targets', '**/package.json', 'bun.lock', 'global.json') }}
+        restore-keys: |
+          ${{ runner.os }}-development-
     - uses: actions/setup-dotnet@v5
       with:
         global-json-file: global.json
