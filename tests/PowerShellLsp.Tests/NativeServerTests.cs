@@ -1627,11 +1627,12 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
 
     [Theory]
     [InlineData("$PowDocumentVariable = 42\n$PowDocumentV", "$PowDocumentV", "PowDocumentVariable", "$PowDocumentVariable", 6)]
-    [InlineData("$script:PowScoped = 1\n$script:PowSco", "$script:PowSco", "PowScoped", "$script:PowScoped", 6)]
+    [InlineData("$script:PowScoped = 1\n$script:PowSco", "$script:PowSco", "PowScoped", "$script:PowScoped", 6, "script:PowScoped")]
     [InlineData("[string]$name = ''\n$name.", "", "Length", "Length", 10)]
     [InlineData("Get-Process | Select-Object -Property ProcessN", "ProcessN", "ProcessName", "ProcessName", 10)]
     [InlineData("Get-Process | Sort-Obj", "Sort-Obj", "Sort-Object", "Sort-Object", 3)]
-    public async Task IsolatedCompletionUsesTheWholeUnsavedDocument(string text, string prefix, string label, string insertion, int kind)
+    public async Task IsolatedCompletionUsesTheWholeUnsavedDocument(string text, string prefix, string label, string insertion, int kind,
+        string? alternateLabel = null)
     {
         await using var server = new NativeServer();
         await server.InitializeAsync();
@@ -1644,7 +1645,9 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         var end = text.Length - text.LastIndexOf('\n') - 1;
         var result = await server.RequestAsync("textDocument/completion",
             new { textDocument, position = new { line, character = end } });
-        var item = Assert.Single(result.EnumerateArray(), item => item.GetProperty("label").GetString() == label);
+        // PowerShell 7.4 includes the scope in the display label; newer versions omit it.
+        var item = Assert.Single(result.EnumerateArray(), item =>
+            item.GetProperty("label").GetString() is { } actual && (actual == label || actual == alternateLabel));
         Assert.Equal(kind, item.GetProperty("kind").GetInt32());
         Assert.Equal(kind == 6 ? "Variable in this document" : "Isolated PowerShell", item.GetProperty("detail").GetString());
         var edit = item.GetProperty("textEdit");
