@@ -43,17 +43,15 @@ jobs:
         id: pester
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          & $env:POW_PWSH -NoProfile -Command {
-            Import-Module Pester -RequiredVersion 6.3.0 -ErrorAction Stop
-            Invoke-Pester -Configuration @{
-              Run = @{ Path = './tests/PowerShellLsp.Module.Tests.ps1'; Exit = $true }
-              TestResult = @{ Enabled = $true; OutputFormat = 'NUnit3'; OutputPath = './artifacts/test-results/pester.xml' }
-            }
+          Import-Module Pester -RequiredVersion 6.3.0 -ErrorAction Stop
+          Invoke-Pester -Configuration @{
+            Run = @{ Path = './tests/PowerShellLsp.Module.Tests.ps1'; Exit = $true }
+            TestResult = @{ Enabled = $true; OutputFormat = 'NUnit3'; OutputPath = './artifacts/test-results/pester.xml' }
           }
       - name: 📦 Package VS Code extension and build documentation
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          pwsh -NoProfile -File scripts/Build-VSCodeExtension.ps1
+          & ./scripts/Build-VSCodeExtension.ps1
       - name: 🧪 Run acceptance against the installed VS Code extension
         id: vscode
         run: |
@@ -61,7 +59,7 @@ jobs:
           $env:POW_TEST_VSIX = (Resolve-Path ./artifacts/vscode/*.vsix).Path
           $null = New-Item -ItemType Directory -Force -Path ./artifacts/test-results
           $env:POW_TEST_REPORT_DIR = (Resolve-Path ./artifacts/test-results).Path
-          pwsh -NoProfile -File scripts/Test-Worktree.ps1 -Suite VSCode -CodeVersion 1.151.1 -Label '${{ matrix.suite }}'
+          & ./scripts/Test-Worktree.ps1 -Suite VSCode -CodeVersion 1.151.1 -Label 'vscode'
       - name: ✅ Report xUnit results
         if: ${{ !cancelled() && steps.xunit.outcome != 'skipped' }}
         uses: dorny/test-reporter@v3
