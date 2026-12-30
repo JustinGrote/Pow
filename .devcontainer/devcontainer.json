@@ -12,7 +12,5 @@
     "ghcr.io/devcontainers-extra/features/bun:1": {
       "version": "1.5.0"
     }
-  },
-  "postCreateCommand": "pwsh -NoProfile -File scripts/Install-DevelopmentDependencies.ps1",
-  "waitFor": "postCreateCommand"
+  }
 }
