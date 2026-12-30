@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { CodeActionKind, commands, debug, DiagnosticSeverity, DocumentHighlightKind, extensions, FoldingRangeKind, FunctionBreakpoint, Location, Position, ProgressLocation, Range, Selection, SourceBreakpoint, SymbolKind, Uri, window, workspace, WorkspaceEdit } from "vscode";
-import type { CallHierarchyIncomingCall, CallHierarchyItem, CallHierarchyOutgoingCall, CancellationToken, CodeAction, CodeLens, CompletionList, DebugSession, DocumentHighlight, DocumentLink, DocumentSymbol, FoldingRange, InlineValue, InlayHint, Progress, ProgressOptions, QuickPickItem, SemanticTokens, SemanticTokensLegend, SignatureHelp, SymbolInformation, Terminal, TextEdit, TypeHierarchyItem } from "vscode";
+import { CodeActionKind, commands, debug, DiagnosticSeverity, DocumentHighlightKind, env, extensions, FoldingRangeKind, FunctionBreakpoint, Location, Position, ProgressLocation, Range, Selection, SourceBreakpoint, SymbolKind, Uri, window, workspace, WorkspaceEdit } from "vscode";
+import type { CallHierarchyIncomingCall, Hover, MarkdownString, CallHierarchyItem, CallHierarchyOutgoingCall, CancellationToken, CodeAction, CodeLens, CompletionList, DebugSession, DocumentHighlight, DocumentLink, DocumentSymbol, FoldingRange, InlineValue, InlayHint, Progress, ProgressOptions, QuickPickItem, SemanticTokens, SemanticTokensLegend, SignatureHelp, SymbolInformation, Terminal, TextEdit, TypeHierarchyItem } from "vscode";
 import { matchesOpenDocumentVersions } from "../src/fileRename.js";
 import { downloadedPowerShell, installPowerShellRelease, listPowerShellReleases } from "../src/powerShellReleases.js";
 import { diagnosticsWhen, serverDiagnostics, specterDiagnostics, useRunspaceRules, writeGetDateRule } from "./diagnostics.js";
@@ -1418,6 +1418,35 @@ suite("PowerShell in VS Code", () => {
         return /^\$PowDocumentVariable\.\w/.test(document.lineAt(3).text);
       }, "Typing a member dot did not offer a PowerShell suggestion");
     } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
+  test("shows cmdlet syntax on hover and opens its online help", async function () {
+    this.timeout(30_000);
+    const document = await workspace.openTextDocument({ language: "powershell", content: "Get-ChildItem -Path ." });
+    const editor = await window.showTextDocument(document);
+    const openExternal = env.openExternal;
+    const opened: Uri[] = [];
+    try {
+      let hover = "";
+      await eventually(async () => {
+        const hovers = await commands.executeCommand<Hover[]>("vscode.executeHoverProvider", document.uri, new Position(0, 4));
+        hover = hovers.flatMap(item => item.contents)
+          .map(content => typeof content === "string" ? content : (content as MarkdownString).value)
+          .find(value => value.includes("-LiteralPath")) ?? "";
+        return hover !== "";
+      }, "No PowerShell cmdlet hover", 15_000);
+      assert.match(hover, /^```powershell\nGet-ChildItem \[\[-Path\] <string\[\]>\]/);
+      assert.match(hover, /\[Online help\]\(https:\/\/go\.microsoft\.com\/fwlink\//);
+
+      editor.selection = new Selection(0, 16, 0, 16);
+      Object.assign(env, { openExternal: async (target: Uri) => { opened.push(target); return true; } });
+      const shown = await commands.executeCommand<string | undefined>("pow.showHelp");
+      assert.match(shown ?? "", /^https:\/\/go\.microsoft\.com\/fwlink\//);
+      assert.deepEqual(opened.map(uri => uri.toString(true)), [shown]);
+    } finally {
+      Object.assign(env, { openExternal });
       await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
     }
   });

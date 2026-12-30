@@ -6,7 +6,7 @@ internal static class TerminalCompletionClient
 {
     internal static async Task<CompletionReply?> TryCompleteAsync(
         CompletionEndpoint endpoint, string text, int offset, TimeSpan sessionTimeout, Func<string, Task> invoking,
-        CancellationToken cancellationToken, bool hover = false)
+        CancellationToken cancellationToken, CompletionRequestKind kind = CompletionRequestKind.Complete)
     {
         using var pipe = new NamedPipeClientStream(".", endpoint.Name, PipeDirection.InOut,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
@@ -19,7 +19,7 @@ internal static class TerminalCompletionClient
             await pipe.ConnectAsync(400, timeout.Token);
             connected = true;
             await CompletionProtocol.SendAsync(pipe, new CompletionRequest(CompletionProtocol.Version, endpoint.Secret, text,
-                offset, TimeoutMilliseconds: (int)Math.Ceiling(sessionTimeout.TotalMilliseconds), Hover: hover), timeout.Token);
+                offset, TimeoutMilliseconds: (int)Math.Ceiling(sessionTimeout.TotalMilliseconds), Kind: kind), timeout.Token);
             var reply = await CompletionProtocol.ReceiveReplyAsync(pipe, timeout.Token);
             if (reply.Status == CompletionStatus.Invoking)
             {

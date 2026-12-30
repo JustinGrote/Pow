@@ -71,7 +71,7 @@ public sealed partial class NativeServerTests
         });
         var context = (await reading).Context;
         Assert.NotNull(context);
-        Assert.Equal(path, context.Path);
+        Assert.Equal(Path.GetFullPath(path), context.Path);
         Assert.Equal(2, context.DocumentVersion);
         Assert.Equal(new EditorPosition(0, 3), context.Selection.Start);
         Assert.Equal(new EditorPosition(0, 4), context.Cursor);

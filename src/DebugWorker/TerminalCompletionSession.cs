@@ -65,6 +65,14 @@ public sealed class TerminalCompletionSession : IDisposable
             {
                 if (!work.Reply.Task.IsCompleted)
                 {
+                    if (work.Request.Kind != CompletionRequestKind.Complete)
+                    {
+                        var help = PowerShellCompletion.Describe(cache, work.Request);
+                        // Looking a command up can load its module, which should be cached from now on.
+                        Refresh();
+                        work.Reply.TrySetResult(help);
+                        continue;
+                    }
                     var reply = PowerShellCompletion.Complete(work.Request, isolated: false);
                     // Completion can load modules, and whatever it found should be cached from now on.
                     Refresh();
@@ -101,9 +109,11 @@ public sealed class TerminalCompletionSession : IDisposable
 
                         var wait = TimeSpan.FromMilliseconds(request.TimeoutMilliseconds);
                         timeout.CancelAfter(wait + TimeSpan.FromSeconds(2));
-                        var (cached, purpose) = request.Hover
-                            ? (SessionCompletionCache.Describe(cache, request), "")
-                            : SessionCompletionCache.Complete(cache, request);
+                        var (cached, purpose) = request.Kind switch
+                        {
+                            CompletionRequestKind.Complete => SessionCompletionCache.Complete(cache, request),
+                            _ => (SessionCompletionCache.Describe(cache, request), "command help"),
+                        };
                         if (cached is not null)
                         {
                             await CompletionProtocol.SendAsync(pipe, cached, timeout.Token);

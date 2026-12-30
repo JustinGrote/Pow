@@ -14,7 +14,9 @@ internal sealed record DocumentClientCapabilities(DiagnosticClientCapabilities? 
     CodeLensClientCapabilities? CodeLens, InlineCompletionClientCapabilities? InlineCompletion,
     CompletionClientCapabilities? Completion, OnTypeFormattingClientCapabilities? OnTypeFormatting,
     DocumentSymbolClientCapabilities? DocumentSymbol, InlineValueClientCapabilities? InlineValue,
-    SemanticTokenClientCapabilities? SemanticTokens, SignatureHelpClientCapabilities? SignatureHelp);
+    SemanticTokenClientCapabilities? SemanticTokens, SignatureHelpClientCapabilities? SignatureHelp,
+    HoverClientCapabilities? Hover = null);
+internal sealed record HoverClientCapabilities(string[]? ContentFormat);
 internal sealed record SemanticTokenClientCapabilities(string[]? TokenTypes);
 internal sealed record SignatureHelpClientCapabilities(ClientSignatureInformationOptions? SignatureInformation);
 internal sealed record ClientSignatureInformationOptions(bool NoActiveParameterSupport);
@@ -195,7 +197,8 @@ internal sealed record DocumentHighlight(LspRange Range, int Kind);
 internal sealed record Hover(MarkupContent Contents, LspRange Range);
 internal sealed record SignatureHelpOptions;
 internal sealed record SignatureHelp(SignatureInformation[] Signatures, int? ActiveParameter, int ActiveSignature = 0);
-internal sealed record SignatureInformation(string Label, SignatureParameter[] Parameters);
+internal sealed record SignatureInformation(string Label, SignatureParameter[] Parameters,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Documentation = null);
 internal sealed record SignatureParameter(string Label);
 internal sealed record MarkupContent(string Kind, string Value);
 internal sealed record SemanticTokenOptions(SemanticTokenLegend Legend, bool Range, SemanticTokenFull Full);
@@ -229,7 +232,8 @@ internal sealed record CompletionListItem(string Label, int Kind, string Detail,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Documentation);
 internal sealed record CompletionResolveData(
     [property: JsonPropertyName(CompletionResolveData.SnapshotProperty), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? SnapshotId,
-    int Start)
+    int Start,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Command = null)
 {
     internal const string SnapshotProperty = "powSnapshot";
 }
@@ -237,6 +241,7 @@ internal sealed record InlineCompletionParams(TextDocumentIdentifier TextDocumen
 internal sealed record InlineCompletionContext(JsonElement? SelectedCompletionInfo);
 internal sealed record InlineCompletionItem(string InsertText, LspRange Range);
 internal sealed record TextEdit(LspRange Range, string NewText) : DocumentEdit(Range);
+internal sealed record CommandHelpUriResult(string Name, string Uri);
 internal sealed record CompletionSessionParams(string? PipeName, string? Secret, bool Isolated, double? TimeoutSeconds = null);
 internal sealed record RunspaceRulesParams(bool Enabled, string[]? RulePaths);
 internal sealed record EditorSessionParams(string? PipeName, string? TokenHash);
@@ -333,6 +338,7 @@ internal sealed record SnippetString(string Value)
 [JsonSerializable(typeof(InlineCompletionParams))]
 [JsonSerializable(typeof(InlineCompletionItem[]))]
 [JsonSerializable(typeof(CompletionSessionParams))]
+[JsonSerializable(typeof(CommandHelpUriResult))]
 [JsonSerializable(typeof(RunspaceRulesParams))]
 [JsonSerializable(typeof(EditorSessionParams))]
 [JsonSerializable(typeof(EditorRequestParams))]
