@@ -88,7 +88,7 @@ internal sealed partial class SessionCompletionCache
         HashSet<string>? documentVariables = null;
         if (reply.Choices.Any(static choice => choice.Kind == VariableKind) &&
             StaticPowerShellParser.TryParse(request.Text, out var ast, out _, out _) is null && ast is not null)
-            documentVariables = BufferVariables(ast, reply.Start).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            documentVariables = VisibleDocumentVariables(ast, reply.Start);
 
         return reply with
         {
@@ -215,13 +215,10 @@ internal sealed partial class SessionCompletionCache
         var sigil = token.Extent.Text[..1];
         var scope = "";
         IEnumerable<string> names;
-        HashSet<string>? documentVariables = null;
+        var documentVariables = VisibleDocumentVariables(ast, start);
         int colon = prefix.IndexOf(':');
         if (colon < 0)
-        {
-            documentVariables = BufferVariables(ast, start).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            names = Sorted(documentVariables.Concat(variables));
-        }
+            names = Sorted(documentVariables.Where(static path => !path.Contains(':')).Concat(variables));
         else
         {
             scope = prefix[..(colon + 1)];
@@ -229,7 +226,8 @@ internal sealed partial class SessionCompletionCache
             if (scope.Equals("env:", StringComparison.OrdinalIgnoreCase))
                 names = Sorted(Environment.GetEnvironmentVariables().Keys.Cast<string>());
             else if (scope.Equals("global:", StringComparison.OrdinalIgnoreCase))
-                names = variables;
+                names = Sorted(documentVariables.Where(path => path.StartsWith(scope, StringComparison.OrdinalIgnoreCase))
+                    .Select(path => path[scope.Length..]).Concat(variables));
             else
                 return null;
         }
@@ -238,23 +236,75 @@ internal sealed partial class SessionCompletionCache
             .Where(name => IsVariableName(name) && name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
             .Select(name =>
             {
-                bool fromDocument = documentVariables?.Contains(name) == true;
+                bool fromDocument = documentVariables.Contains(scope + name);
                 return new CompletionChoice($"{sigil}{scope}{name}", name, VariableKind,
                     fromDocument ? null : VariableDescription(scope + name), fromDocument);
             }));
     }
 
-    private static IEnumerable<string> BufferVariables(ScriptBlockAst ast, int before) =>
-        ast.FindAll(static node => node is AssignmentStatementAst or ParameterAst or ForEachStatementAst, true)
-            .Select(static node => node switch
+    private static HashSet<string> VisibleDocumentVariables(ScriptBlockAst ast, int before)
+    {
+        var current = ast.FindAll(node => node is ScriptBlockAst &&
+                node.Extent.StartOffset <= before && before < node.Extent.EndOffset, true)
+            .OfType<ScriptBlockAst>().LastOrDefault() ?? ast;
+        var visible = new HashSet<ScriptBlockAst>();
+        for (Ast? parent = current; parent is not null; parent = parent.Parent)
+            if (parent is ScriptBlockAst block)
+                visible.Add(block);
+
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var node in ast.FindAll(static node => node is AssignmentStatementAst or ParameterAst or ForEachStatementAst, true))
+        {
+            var variable = node switch
             {
-                AssignmentStatementAst { Left: ConvertExpressionAst { Child: VariableExpressionAst variable } } => variable,
+                AssignmentStatementAst { Left: ConvertExpressionAst { Child: VariableExpressionAst typed } } => typed,
                 AssignmentStatementAst assignment => assignment.Left as VariableExpressionAst,
                 ParameterAst parameter => parameter.Name,
                 _ => ((ForEachStatementAst)node).Variable,
-            })
-            .Where(variable => variable is { VariablePath.IsUnqualified: true } && variable.Extent.EndOffset <= before)
-            .Select(static variable => variable!.VariablePath.UserPath);
+            };
+            if (variable is null || variable.Extent.EndOffset > before)
+                continue;
+
+            var scope = DeclarationScope(node);
+            if (!visible.Contains(scope))
+                continue;
+
+            var path = variable.VariablePath;
+            var name = path.UserPath[(path.UserPath.IndexOf(':') + 1)..];
+            if (path.IsScript)
+                scope = ast;
+            if (path.IsGlobal)
+            {
+                paths.Add($"global:{name}");
+                paths.Add(name);
+            }
+            else if (path.IsUnqualified || path.IsScript || path.IsLocal || path.IsPrivate)
+            {
+                if (!path.IsPrivate || scope == current)
+                    paths.Add(name);
+                if (scope == ast && (!path.IsPrivate || scope == current))
+                    paths.Add($"script:{name}");
+                if (scope == current)
+                {
+                    paths.Add($"local:{name}");
+                    paths.Add($"private:{name}");
+                }
+            }
+        }
+        return paths;
+
+        ScriptBlockAst DeclarationScope(Ast node)
+        {
+            for (Ast? parent = node.Parent; parent is not null; parent = parent.Parent)
+            {
+                if (parent is ScriptBlockAst block)
+                    return block;
+                if (parent is FunctionDefinitionAst function)
+                    return function.Body;
+            }
+            return ast;
+        }
+    }
 
     private static Token? TokenAt(IEnumerable<Token> tokens, int offset)
     {

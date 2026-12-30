@@ -1607,25 +1607,27 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         await server.InitializeAsync();
         var textDocument = new { uri = "untitled:Descriptions" };
         await server.SendAsync("textDocument/didOpen", null,
-            new { textDocument = new { textDocument.uri, version = 1, text = "$PSHOM\n$PSHOME", languageId = "powershell" } });
-        var hoverRequest = new { textDocument, position = new { line = 1, character = 3 } };
+            new { textDocument = new { textDocument.uri, version = 1, text = "function Other { $PSHOME = 2 }\n$PSHOM\n$PSHOME", languageId = "powershell" } });
+        var hoverRequest = new { textDocument, position = new { line = 2, character = 3 } };
         Assert.Equal(JsonValueKind.Null, (await server.RequestAsync("textDocument/hover", hoverRequest)).ValueKind);
 
         await server.RequestAsync("powershell/setCompletionSession", new { isolated = true });
         var completions = await server.RequestAsync("textDocument/completion",
-            new { textDocument, position = new { line = 0, character = 6 } });
-        var documentation = Assert.Single(completions.EnumerateArray(), item => item.GetProperty("label").GetString() == "PSHOME")
-            .GetProperty("documentation").GetString();
+            new { textDocument, position = new { line = 1, character = 6 } });
+        var item = Assert.Single(completions.EnumerateArray(), item => item.GetProperty("label").GetString() == "PSHOME");
+        Assert.Equal("Isolated PowerShell", item.GetProperty("detail").GetString());
+        var documentation = item.GetProperty("documentation").GetString();
         Assert.False(string.IsNullOrWhiteSpace(documentation));
 
         var hover = await server.RequestAsync("textDocument/hover", hoverRequest);
         Assert.Equal($"PowerShell variable $PSHOME\n\n{documentation}", hover.GetProperty("contents").GetProperty("value").GetString());
-        Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(Range(1, 0, 1, 7)), hover.GetProperty("range")));
+        Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(Range(2, 0, 2, 7)), hover.GetProperty("range")));
         await server.ShutdownAsync();
     }
 
     [Theory]
     [InlineData("$PowDocumentVariable = 42\n$PowDocumentV", "$PowDocumentV", "PowDocumentVariable", "$PowDocumentVariable", 6)]
+    [InlineData("$script:PowScoped = 1\n$script:PowSco", "$script:PowSco", "PowScoped", "$script:PowScoped", 6)]
     [InlineData("[string]$name = ''\n$name.", "", "Length", "Length", 10)]
     [InlineData("Get-Process | Select-Object -Property ProcessN", "ProcessN", "ProcessName", "ProcessName", 10)]
     [InlineData("Get-Process | Sort-Obj", "Sort-Obj", "Sort-Object", "Sort-Object", 3)]

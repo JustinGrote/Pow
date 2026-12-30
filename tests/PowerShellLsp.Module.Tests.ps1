@@ -154,6 +154,16 @@ Start-TerminalSession
             $variables.Text -join ' ' | Should -BeExactly '$PowCachedLocal $powcachedvalue'
             $variables.IsDocumentVariable | Should -Be @($true, $true)
             $variables | Where-Object Description | Should -BeNullOrEmpty
+            $unrelated = (Complete 'function Other { $PowCachedValue = 2 }; $PowCach').Choices
+            $unrelated.Text | Should -Be '$PowCachedValue'
+            $unrelated.IsDocumentVariable | Should -BeFalse
+            $unrelated.Description | Should -Be 'A cached value'
+            $nested = (Complete 'function Other($PowParam) { $PowPar').Choices
+            $nested.Text | Should -Be '$PowParam'
+            $nested.IsDocumentVariable | Should -BeTrue
+            $qualified = (Complete '$global:PowDocumentGlobal = 1; $global:PowDocumentG').Choices
+            $qualified.Text | Should -Be '$global:PowDocumentGlobal'
+            $qualified.IsDocumentVariable | Should -BeTrue
             foreach ($case in @(
                     @{ Text = 'Get-PowArgument -Color '; Expected = "red 'dark red'" }
                     @{ Text = 'Get-PowArgument -Col:d'; Expected = "'dark red'" }
