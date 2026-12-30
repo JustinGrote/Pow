@@ -123,17 +123,18 @@ public sealed class StartTerminalSessionCommand : PSCmdlet
             SessionState.PSVariable.Set("global:psEditor", editor);
         }
 
-        var events = Runspace.DefaultRunspace?.Events ??
+        var runspace = Runspace.DefaultRunspace ??
             throw new InvalidOperationException("The PowerShell terminal runspace is unavailable.");
+        var events = runspace.Events;
         string completionCheckpoint = $"Pow.Completion.{Guid.NewGuid():N}";
         var checkpoint = ScriptBlock.Create("param($callback) $callback.Invoke()");
         checkpoint.DebuggerHidden = true;
         events.SubscribeEvent(null, null, completionCheckpoint, null, checkpoint, true, false);
         TerminalCompletionSession.Start(pipeName, secret, () =>
             events.GenerateEvent(completionCheckpoint, null,
-                [new Action(TerminalCompletionSession.CompleteOnIdle)], null));
+                [new Action(TerminalCompletionSession.CompleteOnIdle)], null), runspace);
         events.SubscribeEvent(null, PSEngineEvent.OnIdle, Guid.NewGuid().ToString("N"), null,
-            (_, _) => TerminalCompletionSession.CompleteOnIdle(), true, false);
+            (_, _) => TerminalCompletionSession.RefreshOnIdle(), true, false);
         events.SubscribeEvent(null, PSEngineEvent.Exiting, Guid.NewGuid().ToString("N"), null,
             (_, _) => TerminalCompletionSession.Stop(), true, false);
     }

@@ -86,7 +86,11 @@ internal sealed class SharedTerminalCompletion(Func<string, Dictionary<string, o
             try
             {
                 var reply = await TerminalCompletionClient.TryCompleteAsync(endpoint, text, offset, timeout,
-                    request.Cancellation.Token);
+                    purpose => SendAsync("window/logMessage", new()
+                    {
+                        ["type"] = 3,
+                        ["message"] = $"Invoking a command in the PowerShell session for {purpose}.",
+                    }), request.Cancellation.Token);
                 if (reply is { Status: CompletionStatus.Ok })
                 {
                     lock (gate)

@@ -62,7 +62,7 @@ Specter rules that do not need a PowerShell runspace run in the existing static 
 
 Add `editors/neovim` to your runtime path and use a Neovim version with `vim.lsp.enable`. The server starts only for PowerShell buffers. For standalone script debugging, call `require('powershell_lsp').setup_dap()` after loading `nvim-dap`.
 
-On Neovim 0.13 or newer, open a saved PowerShell script in a local LSP workspace (the default root marker is `.git`). Once the server attaches, run `:PowerShellLspTerminal` and approve Neovim's directory trust prompt if needed. This opens a terminal split in the workspace with `-NoProfile`. Press `i` to enter terminal mode. Functions and variables you define there are available to LSP completion while the terminal is idle. Opening a script or trusting a directory alone never starts the terminal.
+On Neovim 0.13 or newer, open a saved PowerShell script in a local LSP workspace (the default root marker is `.git`). Once the server attaches, run `:PowerShellLspTerminal` and approve Neovim's directory trust prompt if needed. This opens a terminal split in the workspace with `-NoProfile`. Press `i` to enter terminal mode. Functions and variables you define there are available to LSP completion; their names are cached, so they complete even while the terminal is busy. Opening a script or trusting a directory alone never starts the terminal.
 
 To debug in that same runspace, load `nvim-dap`, set a breakpoint in a saved script, and run `:PowerShellLspAttach` from a PowerShell buffer in the same workspace. Then execute the script in the terminal. Use `require('dap').disconnect({ terminateDebuggee = false })` to detach without closing the terminal. This is separate from the standalone launcher and doesn't require `setup_dap()`.
 

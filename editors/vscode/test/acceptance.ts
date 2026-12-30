@@ -1328,7 +1328,7 @@ suite("PowerShell in VS Code", () => {
     const directory = await mkdtemp(join(tmpdir(), "pow-test-"));
     const document = await workspace.openTextDocument({
       language: "powershell",
-      content: "function Get-LspExampleStatic {}\nGet-LspEx\n$LspExampleV\nWrite-Outp\n",
+      content: "function Get-LspExampleStatic {}\nGet-LspEx\n$LspExampleV\nWrite-Outp\nWrite-Output -InputObj\n",
     });
     await window.showTextDocument(document);
     const complete = async (position: Position) => (await commands.executeCommand<CompletionList | undefined>(
@@ -1337,6 +1337,7 @@ suite("PowerShell in VS Code", () => {
       item.detail === "Function in this document") ?? [];
     const commandPosition = new Position(1, 9);
     const builtinPosition = new Position(3, 10);
+    const parameterPosition = new Position(4, 22);
     let terminal: Terminal | undefined;
     try {
       await eventually(async () => (await complete(commandPosition)).some(item => item.label === "Get-LspExampleStatic"),
@@ -1404,9 +1405,10 @@ suite("PowerShell in VS Code", () => {
       // The marker is written immediately before the blocking command; let the engine enter that command.
       await delay(500);
       const started = performance.now();
-      assert.deepEqual((await complete(commandPosition)).map(item => item.label), ["Get-LspExampleStatic"]);
+      assert.deepEqual((await complete(commandPosition)).map(item => item.label).sort(),
+        ["Get-LspExampleLive", "Get-LspExampleStatic"], "A busy terminal must still complete cached commands");
+      assert.deepEqual(await complete(parameterPosition), [], "A busy terminal must not fall through to the isolated session");
       assert.ok(performance.now() - started < 1500, "Busy shared terminal held up completion");
-      assert.deepEqual(await complete(builtinPosition), [], "A busy terminal must not fall through to the isolated session");
       if (!process.env.POW_TEST_VSIX) {
         await eventually(() => timeoutMessages.length > 0, "No shared-terminal timeout status message");
         assert.deepEqual(progressLocations, [ProgressLocation.Window]);

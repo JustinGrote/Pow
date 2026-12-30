@@ -1,0 +1,261 @@
+using System.Collections;
+using System.Management.Automation;
+using System.Management.Automation.Language;
+using System.Management.Automation.Runspaces;
+using System.Reflection;
+using PowerShellLsp.Worker;
+
+namespace PowerShellLsp.Debugging;
+
+/// <summary>
+/// Names and descriptions of the session's variables and loaded commands, so they can be completed and hovered
+/// without running anything in it.
+/// </summary>
+internal sealed partial class SessionCompletionCache
+{
+    private const BindingFlags Internal = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+    private const int CommandKind = 3;
+    private const int VariableKind = 6;
+    private readonly string[] variables;
+    private readonly string[] commands;
+    private readonly Dictionary<string, string?> variableDescriptions;
+    private readonly Dictionary<string, string?> commandDescriptions;
+
+    private readonly Dictionary<string, CommandInfo> commandTable;
+    // Register-ArgumentCompleter only stores script blocks, which need the session: just their keys are kept.
+    private readonly string[] scriptCompleters;
+    private readonly HashSet<string> nativeCompleters;
+
+    private SessionCompletionCache(Dictionary<string, string?> variables, Dictionary<string, string?> commands,
+        Dictionary<string, CommandInfo> commandTable, string[] scriptCompleters, HashSet<string> nativeCompleters)
+    {
+        this.commandTable = commandTable;
+        this.scriptCompleters = scriptCompleters;
+        this.nativeCompleters = nativeCompleters;
+        variableDescriptions = variables;
+        commandDescriptions = commands;
+        this.variables = Sorted(variables.Keys);
+        this.commands = Sorted(commands.Keys);
+    }
+
+    // Must run on the runspace's pipeline thread: the engine's tables are not thread-safe.
+    // PowerShell has no public API that enumerates them without running a command.
+    internal static SessionCompletionCache? Capture(Runspace runspace)
+    {
+        var context = Property(runspace, "ExecutionContext");
+        var state = Property(context, "TopLevelSessionState");
+        if (Table(state, "GetVariableTable") is not IDictionary<string, PSVariable> variables ||
+            Table(state, "GetFunctionTable") is not IDictionary<string, FunctionInfo> functions ||
+            Table(state, "GetAliasTable") is not IDictionary<string, AliasInfo> aliases ||
+            Table(state, "GetCmdletTable") is not IDictionary<string, List<CmdletInfo>> cmdlets)
+            return null;
+
+        var variableDescriptions = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in variables.Values)
+            if (item.Visibility == SessionStateEntryVisibility.Public && (item.Options & ScopedItemOptions.Private) == 0)
+                variableDescriptions[item.Name] = Shorten(item.Description);
+
+        // Later entries win, matching how PowerShell resolves a name: alias, then function, then cmdlet.
+        var commandDescriptions = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        var commandTable = new Dictionary<string, CommandInfo>(StringComparer.OrdinalIgnoreCase);
+        void Add(CommandInfo command, string name, string? description)
+        {
+            commandTable[name] = command;
+            commandDescriptions[name] = Shorten(description);
+        }
+        foreach (var (name, entries) in cmdlets)
+            if (entries.FirstOrDefault(static cmdlet => cmdlet.Visibility == SessionStateEntryVisibility.Public) is { } cmdlet)
+                Add(cmdlet, name, null);
+        foreach (var item in functions.Values)
+            if (item.Visibility == SessionStateEntryVisibility.Public && (item.Options & ScopedItemOptions.Private) == 0)
+                Add(item, item.Name, item.Description);
+        foreach (var item in aliases.Values)
+            if (item.Visibility == SessionStateEntryVisibility.Public && (item.Options & ScopedItemOptions.Private) == 0)
+                Add(item, item.Name, item.Description);
+
+        return new(variableDescriptions, commandDescriptions, commandTable, Keys(context, "CustomArgumentCompleters"),
+            Keys(context, "NativeArgumentCompleters").ToHashSet(StringComparer.OrdinalIgnoreCase));
+    }
+
+    private static string[] Keys(object? context, string name) =>
+        Property(context, name) is IDictionary<string, ScriptBlock> completers ? completers.Keys.ToArray() : [];
+
+    private static string? Shorten(string? description) => string.IsNullOrWhiteSpace(description) ? null
+        : description[..Math.Min(description.Length, CompletionProtocol.MaximumDescriptionLength)];
+
+    /// <summary>Adds descriptions to the variables and commands that PowerShell's own completion returned.</summary>
+    internal CompletionReply Annotate(CompletionReply reply) => reply with
+    {
+        Choices = reply.Choices.Select(choice => choice.Kind switch
+        {
+            CommandKind => choice with { Description = commandDescriptions.GetValueOrDefault(choice.Text) },
+            VariableKind => choice with { Description = VariableDescription(choice.Text.TrimStart('$', '@')) },
+            _ => choice,
+        }).ToArray(),
+    };
+
+    // Only global variables are cached, so other scopes and drives have no description.
+    private string? VariableDescription(string path) => variableDescriptions.GetValueOrDefault(
+        path.StartsWith("global:", StringComparison.OrdinalIgnoreCase) ? path["global:".Length..] : path);
+
+    /// <summary>Answers a hover over a variable or command name that has a description.</summary>
+    internal static CompletionReply Describe(SessionCompletionCache? cache, CompletionRequest request)
+    {
+        var none = new CompletionReply(CompletionProtocol.Version, 0, 0, []);
+        if (cache is null || StaticPowerShellParser.TryParse(request.Text, out var ast, out _, out _) is not null || ast is null)
+            return none;
+
+        bool Covers(Ast node) => node.Extent.StartOffset <= request.Offset && request.Offset < node.Extent.EndOffset;
+        Ast target;
+        string? description;
+        int kind;
+        if (ast.Find(node => node is VariableExpressionAst && Covers(node), true) is VariableExpressionAst variable)
+        {
+            // A parameter of an enclosing scope is a different variable from a global of the same name.
+            bool Declares(IEnumerable<ParameterAst>? parameters) => parameters?.Any(parameter =>
+                parameter.Name.VariablePath.UserPath.Equals(variable.VariablePath.UserPath, StringComparison.OrdinalIgnoreCase)) == true;
+            for (var scope = variable.Parent; scope is not null; scope = scope.Parent)
+                if (Declares((scope as ScriptBlockAst)?.ParamBlock?.Parameters) || Declares((scope as FunctionDefinitionAst)?.Parameters))
+                    return none;
+            (target, description, kind) = (variable, cache.VariableDescription(variable.VariablePath.UserPath), VariableKind);
+        }
+        else if (ast.Find(node => node is CommandAst { CommandElements: [StringConstantExpressionAst
+                     { StringConstantType: StringConstantType.BareWord } head, ..] } && Covers(head), true)
+                 is CommandAst { CommandElements: [StringConstantExpressionAst name, ..] })
+            (target, description, kind) = (name, cache.commandDescriptions.GetValueOrDefault(name.Value), CommandKind);
+        else
+            return none;
+
+        var text = target.Extent.Text;
+        return description is null || text.Length > 2048 ? none : new(CompletionProtocol.Version,
+            target.Extent.StartOffset, text.Length, [new(text, text, kind, description)]);
+    }
+
+    private static object? Property(object? instance, string name) =>
+        instance?.GetType().GetProperty(name, Internal)?.GetValue(instance);
+
+    private static object? Table(object? state, string name) =>
+        state?.GetType().GetMethod(name, Internal, Type.EmptyTypes)?.Invoke(state, null);
+
+    private static string[] Sorted(IEnumerable<string> names) =>
+        names.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray();
+
+    /// <summary>
+    /// Answers a variable, command name, or argument value request. A null reply means the session has to be asked,
+    /// for the given purpose.
+    /// </summary>
+    internal static (CompletionReply? Reply, string Purpose) Complete(SessionCompletionCache? cache, CompletionRequest request)
+    {
+        int offset = request.Offset;
+        if (StaticPowerShellParser.TryParse(request.Text, out var ast, out var tokens, out _) is not null || ast is null)
+            return (null, "completion of a buffer that cannot be statically parsed");
+
+        var token = TokenAt(tokens, offset);
+        if (token is VariableToken || token?.Text == "$")
+        {
+            var reply = cache?.CompleteVariable(ast, token, offset);
+            return (reply, "variable completion (not answered by the session cache)");
+        }
+
+        if (ast.Find(node => node is CommandAst { CommandElements: [StringConstantExpressionAst
+                { StringConstantType: StringConstantType.BareWord } name, ..] } &&
+                name.Extent.StartOffset < offset && offset <= name.Extent.EndOffset, true)
+            is CommandAst { CommandElements: [StringConstantExpressionAst head, ..] } && IsCommandName(head.Value))
+        {
+            var prefix = request.Text[head.Extent.StartOffset..offset];
+            var reply = cache is null ? null : Reply(head.Extent.StartOffset, head.Extent.EndOffset,
+                cache.commands.Where(name => IsCommandName(name) && name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    .Select(name => new CompletionChoice(name, name, CommandKind, cache.commandDescriptions[name])));
+            return (reply, "command completion (not answered by the session cache)");
+        }
+
+        // "-Name:" is waiting for a value.
+        if (token?.Text is ['-', ..] text && !text.EndsWith(':'))
+            return (null, "parameter completion");
+
+        try
+        {
+            if (cache?.CompleteArgument(ast, request.Text, offset) is var (argument, argumentPurpose) &&
+                (argument is not null || argumentPurpose is not null))
+                return (argument, argumentPurpose ?? "");
+        }
+        // Parameter metadata runs third-party attribute code, which must not stop the listener.
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Argument completion outside the session failed ({ex.GetType().Name}).");
+        }
+        int start = offset;
+        while (start > 0 && (char.IsLetterOrDigit(request.Text[start - 1]) || request.Text[start - 1] == '_'))
+            start--;
+        return (null, start > 0 && request.Text[start - 1] is '.' or ':'
+            ? "member or path completion" : "argument, path, or type completion");
+    }
+
+    private CompletionReply? CompleteVariable(ScriptBlockAst ast, Token token, int offset)
+    {
+        int start = token.Extent.StartOffset;
+        var prefix = token.Extent.Text[1..(offset - start)];
+        var sigil = token.Extent.Text[..1];
+        var scope = "";
+        IEnumerable<string> names;
+        int colon = prefix.IndexOf(':');
+        if (colon < 0)
+            // The buffer may define variables that the session has not run yet.
+            names = Sorted(variables.Concat(BufferVariables(ast, start)));
+        else
+        {
+            scope = prefix[..(colon + 1)];
+            prefix = prefix[(colon + 1)..];
+            if (scope.Equals("env:", StringComparison.OrdinalIgnoreCase))
+                names = Sorted(Environment.GetEnvironmentVariables().Keys.Cast<string>());
+            else if (scope.Equals("global:", StringComparison.OrdinalIgnoreCase))
+                names = variables;
+            else
+                return null;
+        }
+
+        return Reply(start, token.Extent.EndOffset, names
+            .Where(name => IsVariableName(name) && name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            .Select(name => new CompletionChoice($"{sigil}{scope}{name}", name, VariableKind,
+                VariableDescription(scope + name))));
+    }
+
+    private static IEnumerable<string> BufferVariables(ScriptBlockAst ast, int before) =>
+        ast.FindAll(static node => node is AssignmentStatementAst or ParameterAst or ForEachStatementAst, true)
+            .Select(static node => node switch
+            {
+                AssignmentStatementAst { Left: ConvertExpressionAst { Child: VariableExpressionAst variable } } => variable,
+                AssignmentStatementAst assignment => assignment.Left as VariableExpressionAst,
+                ParameterAst parameter => parameter.Name,
+                _ => ((ForEachStatementAst)node).Variable,
+            })
+            .Where(variable => variable is { VariablePath.IsUnqualified: true } && variable.Extent.EndOffset <= before)
+            .Select(static variable => variable!.VariablePath.UserPath);
+
+    private static Token? TokenAt(IEnumerable<Token> tokens, int offset)
+    {
+        foreach (var token in tokens)
+        {
+            if (token.Extent.StartOffset >= offset || token.Extent.EndOffset < offset)
+                continue;
+            return token is StringExpandableToken { NestedTokens: { } nested } ? TokenAt(nested, offset) ?? token : token;
+        }
+        return null;
+    }
+
+    private static bool IsCommandName(string name) =>
+        name.Length is > 0 and <= 2048 && char.IsLetter(name[0]) &&
+        name.All(static character => char.IsLetterOrDigit(character) || character is '-' or '_');
+
+    // Other names need ${braces}, which is left to PowerShell's own completion.
+    private static bool IsVariableName(string name) =>
+        name.Length is > 0 and <= 1024 &&
+        name.All(static character => char.IsLetterOrDigit(character) || character is '_' or '?');
+
+    // No match may only mean the cache is stale or incomplete, so the session is asked instead.
+    private static CompletionReply? Reply(int start, int end, IEnumerable<CompletionChoice> matches)
+    {
+        var choices = matches.Take(CompletionProtocol.MaximumChoices).ToArray();
+        return choices.Length == 0 ? null : new(CompletionProtocol.Version, start, end - start, choices);
+    }
+}

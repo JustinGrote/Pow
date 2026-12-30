@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Management.Automation;
+using System.Management.Automation.Runspaces;
 using PowerShellLsp.Worker;
 
 namespace PowerShellLsp.Debugging;
@@ -8,8 +9,14 @@ public static class PowerShellCompletion
 {
     public static void Run(Stream input, Stream output)
     {
+        var runspace = Runspace.DefaultRunspace;
         while (CompletionProtocol.ReadRequest(input) is { } request)
-            CompletionProtocol.SendAsync(output, Complete(request, isolated: true), default).GetAwaiter().GetResult();
+        {
+            var reply = request.Hover ? null : Complete(request, isolated: true);
+            var cache = SessionCompletionCache.Capture(runspace);
+            reply = reply is null ? SessionCompletionCache.Describe(cache, request) : cache?.Annotate(reply) ?? reply;
+            CompletionProtocol.SendAsync(output, reply, default).GetAwaiter().GetResult();
+        }
     }
 
     internal static CompletionReply Complete(CompletionRequest request, bool isolated)
