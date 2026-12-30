@@ -42,15 +42,17 @@ export async function listPowerShellReleases(
         : undefined;
   if (!suffix) throw new Error(`No PowerShell release archive is supported for ${platform}/${arch}.`);
 
-  const metadata = await (await githubResponse(
-    `https://raw.githubusercontent.com/${releaseRepository}/refs/heads/master/tools/metadata.json`, 20_000,
-  )).json() as ReleaseMetadata;
+  const releasesUrl = `https://api.github.com/repos/${releaseRepository}/releases`;
+  const [metadata, { tag_name: latestTag }] = await Promise.all([
+    githubResponse(`https://raw.githubusercontent.com/${releaseRepository}/refs/heads/master/tools/metadata.json`, 20_000)
+      .then(async response => await response.json() as ReleaseMetadata),
+    githubResponse(`${releasesUrl}/latest`, 20_000)
+      .then(async response => await response.json() as Pick<GitHubRelease, "tag_name">),
+  ]);
   const byTag = new Map<string, PowerShellRelease>();
   const releases: PowerShellRelease[] = [];
   for (let page = 1; ; page++) {
-    const response = await githubResponse(
-      `https://api.github.com/repos/${releaseRepository}/releases?per_page=100&page=${page}`, 20_000,
-    );
+    const response = await githubResponse(`${releasesUrl}?per_page=100&page=${page}`, 20_000);
     const entries = await response.json() as GitHubRelease[];
     for (const entry of entries) {
       if (entry.draft || (entry.prerelease && entry.tag_name !== metadata.PreviewReleaseTag) ||
@@ -68,8 +70,10 @@ export async function listPowerShellReleases(
     if (entries.length < 100) break;
   }
   const ltsTags = Array.isArray(metadata.LTSReleaseTag) ? metadata.LTSReleaseTag : [metadata.LTSReleaseTag];
+  const latest = byTag.get(latestTag);
   return {
     channels: [
+      { label: latest ? "$(star) GitHub Latest" : "GitHub Latest", release: latest },
       { label: "Stable", release: byTag.get(metadata.StableReleaseTag ?? "") },
       { label: "LTS", release: ltsTags.map(tag => byTag.get(tag ?? "")).find(release => release !== undefined) },
       { label: "Preview", release: byTag.get(metadata.PreviewReleaseTag ?? "") },
