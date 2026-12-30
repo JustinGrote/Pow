@@ -12,10 +12,37 @@ public static class PowerShellCompletion
         var runspace = Runspace.DefaultRunspace;
         while (CompletionProtocol.ReadRequest(input) is { } request)
         {
-            var reply = request.Hover ? null : Complete(request, isolated: true);
+            var reply = request.Kind == CompletionRequestKind.Complete ? Complete(request, isolated: true) : null;
             var cache = SessionCompletionCache.Capture(runspace);
-            reply = reply is null ? SessionCompletionCache.Describe(cache, request) : SessionCompletionCache.Annotate(cache, request, reply);
+            reply = reply is null ? Describe(cache, request) : SessionCompletionCache.Annotate(cache, request, reply);
             CompletionProtocol.SendAsync(output, reply, default).GetAwaiter().GetResult();
+        }
+    }
+
+    // Must run on the pipeline thread, where a command that is not loaded yet can be looked up.
+    internal static CompletionReply Describe(SessionCompletionCache? cache, CompletionRequest request) =>
+        SessionCompletionCache.Describe(cache, request, Resolve) ?? new(CompletionProtocol.Version, 0, 0, []);
+
+    // Like PowerShell's completion, this can import the module that exports the command.
+    private static CommandInfo? Resolve(string name)
+    {
+        if (name.Length is 0 or > 1024 ||
+            !name.All(static character => char.IsLetterOrDigit(character) || character is '-' or '_' or '.' or '\\'))
+            return null;
+        try
+        {
+            using var pipeline = PowerShell.Create(RunspaceMode.CurrentRunspace);
+            var info = pipeline.AddCommand("Microsoft.PowerShell.Core\\Get-Command")
+                .AddParameter("Name", name)
+                .AddParameter("ErrorAction", ActionPreference.Ignore)
+                .Invoke<CommandInfo>().FirstOrDefault();
+            for (int depth = 0; info is AliasInfo alias && depth < 5; depth++)
+                info = alias.ResolvedCommand;
+            return info;
+        }
+        catch (Exception ex) when (ex is RuntimeException or InvalidOperationException or ArgumentException)
+        {
+            return null;
         }
     }
 

@@ -83,6 +83,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
             ? new(rename.PrepareSupport) : null;
         multiRangeFormatting = value.Capabilities.TextDocument?.RangeFormatting?.RangesSupport == true;
         onTypeFormatting = value.Capabilities.TextDocument?.OnTypeFormatting is not null;
+        markdownHover = value.Capabilities.TextDocument?.Hover?.ContentFormat?.Contains("markdown", StringComparer.Ordinal) == true;
         noActiveSignatureParameter =
             value.Capabilities.TextDocument?.SignatureHelp?.SignatureInformation?.NoActiveParameterSupport == true;
         hierarchicalDocumentSymbols = value.Capabilities.TextDocument?.DocumentSymbol?.HierarchicalDocumentSymbolSupport == true;
@@ -739,41 +740,28 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
     [JsonRpcMethod("textDocument/hover", UseSingleObjectParameterDeserialization = true)]
     public async Task<Hover?> Hover(DocumentPositionParams value, CancellationToken cancellationToken)
     {
-        var (document, offset, local, obsolete, deferred) = await WithAnalysisAsync(new(value.TextDocument), (snapshot, result) =>
+        var (document, offset, local, obsolete, deferred, analysis) = await WithAnalysisAsync(new(value.TextDocument), (snapshot, result) =>
         {
             int position = RequestOffset(snapshot, value.Position);
-            return (snapshot, position, LocalHover(snapshot, result, position), snapshot.Obsolete.Token,
-                result.Diagnostics.Any(static diagnostic => diagnostic.Code == AnalysisProtocol.StaticParseDeferredCode));
+            return (snapshot, position, LocalHover(snapshot, result, position), snapshot.Obsolete.Token, HasDeferredParse(result), result);
         }, cancellationToken);
         // A local declaration may differ from the session's command of the same name, so its hover stays as it is.
         if (local is not null || deferred || Volatile.Read(ref completionMode) is not { } mode ||
-            document.Text.Length > CompletionProtocol.MaximumTextLength ||
             offset >= document.Text.Length || char.IsWhiteSpace(document.Text[offset]))
             return local;
 
-        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, obsolete);
-        CompletionReply? reply;
-        try
-        {
-            reply = mode.Endpoint is { } endpoint
-                ? await TerminalCompletionClient.TryCompleteAsync(endpoint, document.Text, offset, TimeSpan.FromMilliseconds(500),
-                    static _ => Task.CompletedTask, waiting.Token, hover: true)
-                : await isolatedCompletion.TryCompleteAsync(value.TextDocument.Uri, document.Text, offset, waiting.Token, hover: true);
-        }
-        catch (OperationCanceledException) when (obsolete.IsCancellationRequested)
-        {
-            throw new LocalRpcException("The document changed.") { ErrorCode = -32801 };
-        }
-        if (obsolete.IsCancellationRequested)
-            throw new LocalRpcException("The document changed.") { ErrorCode = -32801 };
-        if (reply is not { Status: CompletionStatus.Ok, Choices: [{ Description: { } description } choice] } ||
-            reply.Start < 0 || reply.Start > offset || reply.Length < 0 || reply.Length > document.Text.Length - reply.Start ||
-            !ReferenceEquals(mode, Volatile.Read(ref completionMode)))
+        var reply = await LiveCommandAsync(mode, value.TextDocument.Uri, document, offset, CompletionRequestKind.Hover,
+            HoverTimeout, obsolete, cancellationToken);
+        if (reply is null)
+            return null;
+        var range = document.Range(reply.Start, reply.Start + reply.Length);
+        if (reply.Command is { } help)
+            return IsLiveCommand(document, analysis, reply) ? CommandHover(reply, help, range) : null;
+        if (reply.Choices is not [{ Description: { } description } choice])
             return null;
 
         var kind = choice.Kind == 6 ? "variable" : "command";
-        return new(new("plaintext", $"PowerShell {kind} {choice.Label}\n\n{description}"),
-            document.Range(reply.Start, reply.Start + reply.Length));
+        return new(new("plaintext", $"PowerShell {kind} {choice.Label}\n\n{description}"), range);
     }
 
     private static Hover? LocalHover(TextSnapshot document, AnalysisResponse result, int offset)
@@ -788,38 +776,51 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
     }
 
     [JsonRpcMethod("textDocument/signatureHelp", UseSingleObjectParameterDeserialization = true)]
-    public Task<SignatureHelp?> GetSignatureHelp(DocumentPositionParams value, CancellationToken cancellationToken) =>
-        WithAnalysisAsync<SignatureHelp?>(new(value.TextDocument), (document, result) =>
+    public async Task<SignatureHelp?> GetSignatureHelp(DocumentPositionParams value, CancellationToken cancellationToken)
+    {
+        var (document, offset, local, obsolete, deferred, analysis) = await WithAnalysisAsync(new(value.TextDocument), (snapshot, result) =>
         {
-            int offset = RequestOffset(document, value.Position);
-            bool includePositional = result.Diagnostics.Length == 0 && !result.HasDynamicInvocation;
-            foreach (var call in result.Occurrences)
-            {
-                var named = call.NamedArguments is { Length: > 0 } arguments
-                    ? Array.Find(arguments, argument => argument.Start < offset && (offset <= argument.End ||
-                        (offset == argument.End + 1 && document.Text[argument.End] == ' ')))
-                    : null;
-                var positional = named is null && includePositional && call.PositionalHints is { Length: > 0 } hints
-                    ? Array.Find(hints, hint => hint.Start <= offset && offset <= hint.End)
-                    : null;
-                if (named is null && positional is null)
-                    continue;
-
-                var declaration = FindFunctionDeclaration(result, call.Name);
-                if (declaration?.Parameters is not { } parameters)
-                    return null;
-                int active = positional?.ParameterIndex ??
-                    Array.FindIndex(parameters, name => StringComparer.OrdinalIgnoreCase.Equals(name, named?.Name));
-                bool hasActiveParameter = (uint)active < (uint)parameters.Length;
-                if (!hasActiveParameter && (named is null || !noActiveSignatureParameter))
-                    return null;
-
-                var labels = parameters.Select(static name => new SignatureParameter($"-{name}")).ToArray();
-                return new([new(string.Join(' ', labels.Select(static p => p.Label).Prepend(declaration.Name)), labels)],
-                    hasActiveParameter ? active : null);
-            }
-            return null;
+            int position = RequestOffset(snapshot, value.Position);
+            return (snapshot, position, LocalSignatureHelp(snapshot, result, position), snapshot.Obsolete.Token, HasDeferredParse(result),
+                result);
         }, cancellationToken);
+        if (local is not null || deferred || Volatile.Read(ref completionMode) is not { } mode)
+            return local;
+        var reply = await LiveCommandAsync(mode, value.TextDocument.Uri, document, offset, CompletionRequestKind.Command,
+            SignatureTimeout, obsolete, cancellationToken);
+        return reply?.Command is { } help && IsLiveCommand(document, analysis, reply) ? CommandSignatures(help) : null;
+    }
+
+    private SignatureHelp? LocalSignatureHelp(TextSnapshot document, AnalysisResponse result, int offset)
+    {
+        bool includePositional = result.Diagnostics.Length == 0 && !result.HasDynamicInvocation;
+        foreach (var call in result.Occurrences)
+        {
+            var named = call.NamedArguments is { Length: > 0 } arguments
+                ? Array.Find(arguments, argument => argument.Start < offset && (offset <= argument.End ||
+                    (offset == argument.End + 1 && document.Text[argument.End] == ' ')))
+                : null;
+            var positional = named is null && includePositional && call.PositionalHints is { Length: > 0 } hints
+                ? Array.Find(hints, hint => hint.Start <= offset && offset <= hint.End)
+                : null;
+            if (named is null && positional is null)
+                continue;
+
+            var declaration = FindFunctionDeclaration(result, call.Name);
+            if (declaration?.Parameters is not { } parameters)
+                return null;
+            int active = positional?.ParameterIndex ??
+                Array.FindIndex(parameters, name => StringComparer.OrdinalIgnoreCase.Equals(name, named?.Name));
+            bool hasActiveParameter = (uint)active < (uint)parameters.Length;
+            if (!hasActiveParameter && (named is null || !noActiveSignatureParameter))
+                return null;
+
+            var labels = parameters.Select(static name => new SignatureParameter($"-{name}")).ToArray();
+            return new([new(string.Join(' ', labels.Select(static p => p.Label).Prepend(declaration.Name)), labels)],
+                hasActiveParameter ? active : null);
+        }
+        return null;
+    }
 
     [JsonRpcMethod("textDocument/inlayHint", UseSingleObjectParameterDeserialization = true)]
     public Task<InlayHint[]> InlayHints(InlayHintParams value, CancellationToken cancellationToken) =>
@@ -882,6 +883,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
         var source = mode.Endpoint is null ? "Isolated PowerShell" : "PowerShell session";
         var matches = reply.Choices.Select(item => new CompletionItem(item.Label, item.Kind,
                 item.IsDocumentVariable ? "Variable in this document" : source, new(range, item.Text),
+                completionDocumentationResolve && item.Kind == 3 && item.Text.Length <= 1024 ? new(null, reply.Start, item.Text) : null,
                 FilterText: string.Equals(item.Label, item.Text, StringComparison.OrdinalIgnoreCase) ? null : item.Text,
                 Documentation: item.Description))
             .Concat(local).DistinctBy(static item => item.TextEdit.NewText, StringComparer.OrdinalIgnoreCase).ToArray();
@@ -918,7 +920,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
     }
 
     [JsonRpcMethod("completionItem/resolve", UseSingleObjectParameterDeserialization = true)]
-    public JsonElement ResolveCompletion(JsonElement item, CancellationToken cancellationToken)
+    public async Task<JsonElement> ResolveCompletion(JsonElement item, CancellationToken cancellationToken)
     {
         EnsureRunning();
         cancellationToken.ThrowIfCancellationRequested();
@@ -926,8 +928,11 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
             label.ValueKind != JsonValueKind.String || label.GetString() is not { Length: > 0 } name)
             throw new LocalRpcException("Invalid PowerShell completion item.") { ErrorCode = -32602 };
 
-        if (!completionDocumentationResolve || !item.TryGetProperty("data", out var data) ||
-            data.ValueKind != JsonValueKind.Object || !data.TryGetProperty(CompletionResolveData.SnapshotProperty, out var identity))
+        if (!completionDocumentationResolve || !item.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
+            return item;
+        if (data.TryGetProperty("command", out var command))
+            return await ResolveCommandAsync(item, command, cancellationToken);
+        if (!data.TryGetProperty(CompletionResolveData.SnapshotProperty, out var identity))
             return item;
 
         if (identity.ValueKind != JsonValueKind.String || !identity.TryGetGuid(out var snapshotId) || snapshotId == Guid.Empty ||
@@ -951,18 +956,40 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
             if (item.TryGetProperty("documentation", out var documentation) && documentation.ValueKind != JsonValueKind.Null)
                 return item;
 
-            var response = new ArrayBufferWriter<byte>();
-            using (var writer = new Utf8JsonWriter(response))
-            {
-                writer.WriteStartObject();
-                foreach (var property in item.EnumerateObject())
-                    if (!property.NameEquals("documentation"))
-                        property.WriteTo(writer);
-                writer.WriteString("documentation", $"Parameters: -{string.Join(" -", parameters)}");
-                writer.WriteEndObject();
-            }
-            return JsonElement.Parse(response.WrittenSpan);
+            return WithDocumentation(item, $"Parameters: -{string.Join(" -", parameters)}");
         }
+    }
+
+    private async Task<JsonElement> ResolveCommandAsync(JsonElement item, JsonElement command, CancellationToken cancellationToken)
+    {
+        if (command.ValueKind != JsonValueKind.String || command.GetString() is not { Length: > 0 and <= 1024 } name ||
+            name.Any(static character => char.IsWhiteSpace(character) || char.IsControl(character)))
+            throw new LocalRpcException("Invalid PowerShell completion data.") { ErrorCode = -32602 };
+        string? existing = item.TryGetProperty("documentation", out var documentation) &&
+            documentation.ValueKind == JsonValueKind.String ? documentation.GetString() : null;
+        if (documentation.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null or JsonValueKind.String) ||
+            Volatile.Read(ref completionMode) is not { } mode)
+            return item;
+
+        // Only the command name is sent, so the request never depends on a snapshot that may have changed since.
+        var reply = await LiveCommandAsync(mode, "", new TextSnapshot(0, name), 0, CompletionRequestKind.Hover,
+            HoverTimeout, CancellationToken.None, cancellationToken);
+        return reply?.Command is { } help ? WithDocumentation(item, CommandDocumentation(existing, help)) : item;
+    }
+
+    private static JsonElement WithDocumentation(JsonElement item, string documentation)
+    {
+        var response = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(response))
+        {
+            writer.WriteStartObject();
+            foreach (var property in item.EnumerateObject())
+                if (!property.NameEquals("documentation"))
+                    property.WriteTo(writer);
+            writer.WriteString("documentation", documentation);
+            writer.WriteEndObject();
+        }
+        return JsonElement.Parse(response.WrittenSpan);
     }
 
     [JsonRpcMethod("textDocument/inlineCompletion", UseSingleObjectParameterDeserialization = true)]

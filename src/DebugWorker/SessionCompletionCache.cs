@@ -115,18 +115,20 @@ internal sealed partial class SessionCompletionCache
     private string? VariableDescription(string path) => variableDescriptions.GetValueOrDefault(
         path.StartsWith("global:", StringComparison.OrdinalIgnoreCase) ? path["global:".Length..] : path);
 
-    /// <summary>Answers a hover over a variable or command name that has a description.</summary>
-    internal static CompletionReply Describe(SessionCompletionCache? cache, CompletionRequest request)
+    /// <summary>
+    /// Answers a hover over a variable or command name, or a request for the help of a command. A null reply means the
+    /// session has to look the command up; <paramref name="resolve"/> does that when it runs on the pipeline thread.
+    /// </summary>
+    internal static CompletionReply? Describe(SessionCompletionCache? cache, CompletionRequest request,
+        Func<string, CommandInfo?>? resolve = null)
     {
         var none = new CompletionReply(CompletionProtocol.Version, 0, 0, []);
-        if (cache is null || StaticPowerShellParser.TryParse(request.Text, out var ast, out _, out _) is not null || ast is null)
+        if (StaticPowerShellParser.TryParse(request.Text, out var ast, out _, out _) is not null || ast is null)
             return none;
 
         bool Covers(Ast node) => node.Extent.StartOffset <= request.Offset && request.Offset < node.Extent.EndOffset;
-        Ast target;
-        string? description;
-        int kind;
-        if (ast.Find(node => node is VariableExpressionAst && Covers(node), true) is VariableExpressionAst variable)
+        if (request.Kind == CompletionRequestKind.Hover &&
+            ast.Find(node => node is VariableExpressionAst && Covers(node), true) is VariableExpressionAst variable)
         {
             // A parameter of an enclosing scope is a different variable from a global of the same name.
             bool Declares(IEnumerable<ParameterAst>? parameters) => parameters?.Any(parameter =>
@@ -134,18 +136,26 @@ internal sealed partial class SessionCompletionCache
             for (var scope = variable.Parent; scope is not null; scope = scope.Parent)
                 if (Declares((scope as ScriptBlockAst)?.ParamBlock?.Parameters) || Declares((scope as FunctionDefinitionAst)?.Parameters))
                     return none;
-            (target, description, kind) = (variable, cache.VariableDescription(variable.VariablePath.UserPath), VariableKind);
+            var description = cache?.VariableDescription(variable.VariablePath.UserPath);
+            var text = variable.Extent.Text;
+            return description is null || text.Length > 2048 ? none : new(CompletionProtocol.Version,
+                variable.Extent.StartOffset, text.Length, [new(text, text, VariableKind, description)]);
         }
-        else if (ast.Find(node => node is CommandAst { CommandElements: [StringConstantExpressionAst
-                     { StringConstantType: StringConstantType.BareWord } head, ..] } && Covers(head), true)
-                 is CommandAst { CommandElements: [StringConstantExpressionAst name, ..] })
-            (target, description, kind) = (name, cache.commandDescriptions.GetValueOrDefault(name.Value), CommandKind);
-        else
-            return none;
 
-        var text = target.Extent.Text;
-        return description is null || text.Length > 2048 ? none : new(CompletionProtocol.Version,
-            target.Extent.StartOffset, text.Length, [new(text, text, kind, description)]);
+        if (FindCommand(ast, request) is not { CommandElements: [StringConstantExpressionAst name, ..] } command ||
+            name.Extent.Text.Length > 2048)
+            return none;
+        var info = cache?.Lookup(name.Value) ?? resolve?.Invoke(name.Value);
+        if (info is null)
+            return resolve is null && request.Kind == CompletionRequestKind.Command ? null : none;
+
+        var commandDescription = cache?.commandDescriptions.GetValueOrDefault(name.Value);
+        var help = Help(info, command, request.Offset, commandDescription);
+        var typed = name.Extent.Text;
+        CompletionChoice[] choices = request.Kind == CompletionRequestKind.Hover && commandDescription is not null
+            ? [new(typed, typed, CommandKind, commandDescription)] : [];
+        return help is null && choices.Length == 0 ? none : new(CompletionProtocol.Version,
+            name.Extent.StartOffset, typed.Length, choices, Command: help);
     }
 
     private static object? Property(object? instance, string name) =>

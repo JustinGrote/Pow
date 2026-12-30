@@ -40,6 +40,12 @@
         "title": "Run Selection",
         "category": "Pow",
         "enablement": "isWorkspaceTrusted && editorLangId == powershell"
+      },
+      {
+        "command": "pow.showHelp",
+        "title": "Show Help",
+        "category": "Pow",
+        "enablement": "isWorkspaceTrusted"
       }
     ],
     "keybindings": [
@@ -47,6 +53,12 @@
         "command": "pow.runSelection",
         "key": "f8",
         "when": "editorTextFocus && editorLangId == powershell && isWorkspaceTrusted"
+      },
+      {
+        "command": "pow.showHelp",
+        "key": "ctrl+f1",
+        "mac": "cmd+f1",
+        "when": "editorTextFocus && editorLangId == powershell"
       }
     ],
     "menus": {

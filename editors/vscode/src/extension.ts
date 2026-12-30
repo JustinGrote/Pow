@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { commands, debug, DebugAdapterExecutable, extensions, Position, RelativePattern, Uri, window, workspace, WorkspaceEdit, type ExtensionContext, type FileSystemWatcher, type Terminal, type TextEditor } from "vscode";
+import { commands, debug, DebugAdapterExecutable, env, extensions, Position, RelativePattern, Uri, window, workspace, WorkspaceEdit, type ExtensionContext, type FileSystemWatcher, type Terminal, type TextEditor } from "vscode";
 import type { LanguageClient } from "vscode-languageclient/node";
 import { disposeEditorStatus, editorRequestFeature, registerEditorRequests } from "./editorRequests.js";
 import { matchesOpenDocumentVersions } from "./fileRename.js";
@@ -143,6 +143,31 @@ export async function activate(context: ExtensionContext): Promise<void> {
     const { terminal, created } = opened;
     if (!terminal) return;
     await runInTerminal(terminal, text, created);
+  }));
+  context.subscriptions.push(commands.registerCommand("pow.showHelp", async () => {
+    const editor = window.activeTextEditor;
+    if (editor?.document.languageId !== "powershell") return;
+    if (!workspace.isTrusted) {
+      void window.showInformationMessage("Trust this workspace to show PowerShell command help.");
+      return;
+    }
+    await (restarting ?? starting)?.catch(() => undefined);
+    const client = connection?.client;
+    if (!client?.isRunning()) {
+      void window.showInformationMessage("Pow is not running.");
+      return;
+    }
+    const help = await client.sendRequest<{ name: string; uri: string } | null>("powershell/commandHelpUri", {
+      textDocument: { uri: editor.document.uri.toString() },
+      position: client.code2ProtocolConverter.asPosition(editor.selection.active),
+    });
+    const uri = help ? Uri.parse(help.uri, true) : undefined;
+    if (!help || !uri || (uri.scheme !== "https" && uri.scheme !== "http")) {
+      void window.showInformationMessage("No online help was found for the PowerShell command at the cursor.");
+      return;
+    }
+    await env.openExternal(uri);
+    return help.uri;
   }));
   context.subscriptions.push(window.onDidCloseTerminal(terminal => {
     if (session?.terminal === terminal) {

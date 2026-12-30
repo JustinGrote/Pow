@@ -1625,6 +1625,110 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         await server.ShutdownAsync();
     }
 
+    [Fact]
+    public async Task IsolatedHoverShowsCmdletSyntaxAndHelpLink()
+    {
+        await using var server = new NativeServer();
+        await server.InitializeAsync();
+        await server.RequestAsync("powershell/setCompletionSession", new { isolated = true });
+        var textDocument = new { uri = "untitled:CmdletHover" };
+        await server.SendAsync("textDocument/didOpen", null,
+            new { textDocument = new { textDocument.uri, version = 1, text = "Get-ChildItem -Path .", languageId = "powershell" } });
+
+        var hover = await server.RequestAsync("textDocument/hover", new { textDocument, position = new { line = 0, character = 4 } });
+        var contents = hover.GetProperty("contents");
+        Assert.Equal("plaintext", contents.GetProperty("kind").GetString());
+        var value = contents.GetProperty("value").GetString()!;
+        Assert.Contains("Get-ChildItem [[-Path] <string[]>]", value);
+        Assert.Contains("-LiteralPath <string[]>", value);
+        Assert.Contains("[<CommonParameters>]", value);
+        Assert.Contains("Cmdlet from module Microsoft.PowerShell.Management", value);
+        Assert.Contains("Online help: https://go.microsoft.com/fwlink/", value);
+        Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(Range(0, 0, 0, 13)), hover.GetProperty("range")));
+        await server.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task IsolatedSessionDescribesModuleCommands()
+    {
+        var directory = Directory.CreateTempSubdirectory("pow-command-help-");
+        try
+        {
+            var module = Directory.CreateDirectory(Path.Combine(directory.FullName, "PowHelpSample"));
+            await File.WriteAllTextAsync(Path.Combine(module.FullName, "PowHelpSample.psm1"), """
+                function Get-PowHelpSample {
+                    <#
+                    .SYNOPSIS
+                    Gets a *sample* for help tests.
+                    #>
+                    [CmdletBinding(DefaultParameterSetName = 'ByName', HelpUri = 'https://example.com/pow-help')]
+                    param(
+                        [Parameter(Mandatory, Position = 0, ParameterSetName = 'ByName')][string]$Name,
+                        [Parameter(Mandatory, ParameterSetName = 'ById')][int]$Id,
+                        [switch]$Force
+                    )
+                }
+                Export-ModuleMember -Function Get-PowHelpSample
+                """);
+            await File.WriteAllTextAsync(Path.Combine(module.FullName, "PowHelpSample.psd1"),
+                "@{ RootModule = 'PowHelpSample.psm1'; ModuleVersion = '1.0.0'; FunctionsToExport = 'Get-PowHelpSample' }");
+
+            await using var server = new NativeServer(modulePath: directory.FullName);
+            await server.InitializeAsync(completionResolveProperties: ["documentation"], hoverContentFormat: ["markdown", "plaintext"],
+                signatureHelp: new { signatureInformation = new { noActiveParameterSupport = true } });
+            var textDocument = new { uri = "untitled:ModuleHelp" };
+            const string text = "Get-PowHelpSample -Id 1 -Force\nfunction Get-PowLocal { param($Value) }\nGet-PowLocal -Value 1\nGet-PowHelpSamp";
+            await server.SendAsync("textDocument/didOpen", null,
+                new { textDocument = new { textDocument.uri, version = 1, text, languageId = "powershell" } });
+            var signatureRequest = new { textDocument, position = new { line = 0, character = 20 } };
+            Assert.Equal(JsonValueKind.Null, (await server.RequestAsync("textDocument/signatureHelp", signatureRequest)).ValueKind);
+            await server.RequestAsync("powershell/setCompletionSession", new { isolated = true });
+
+            var hover = await server.RequestAsync("textDocument/hover", new { textDocument, position = new { line = 0, character = 3 } });
+            var contents = hover.GetProperty("contents");
+            Assert.Equal("markdown", contents.GetProperty("kind").GetString());
+            var markdown = contents.GetProperty("value").GetString()!;
+            Assert.StartsWith("```powershell\n", markdown);
+            Assert.Contains("Get-PowHelpSample [-Name] <string> [-Force] [<CommonParameters>]\n", markdown);
+            Assert.Contains("Get-PowHelpSample -Id <int> [-Force] [<CommonParameters>]\n", markdown);
+            Assert.Contains("Gets a \\*sample\\* for help tests.", markdown);
+            Assert.Contains("[Online help](https://example.com/pow-help)", markdown);
+
+            var signatures = await server.RequestAsync("textDocument/signatureHelp", signatureRequest);
+            var labels = signatures.GetProperty("signatures").EnumerateArray().Select(item => item.GetProperty("label").GetString()).ToArray();
+            Assert.Equal(2, labels.Length);
+            int byId = Array.IndexOf(labels, "Get-PowHelpSample -Id <int> [-Force] [<CommonParameters>]");
+            Assert.True(byId >= 0, string.Join('\n', labels));
+            Assert.Equal(byId, signatures.GetProperty("activeSignature").GetInt32());
+            Assert.Equal(0, signatures.GetProperty("activeParameter").GetInt32());
+            var parameters = signatures.GetProperty("signatures")[byId].GetProperty("parameters");
+            Assert.Equal(["-Id <int>", "[-Force]"], parameters.EnumerateArray().Select(item => item.GetProperty("label").GetString()));
+
+            var local = await server.RequestAsync("textDocument/signatureHelp", new { textDocument, position = new { line = 2, character = 16 } });
+            Assert.Equal("Get-PowLocal -Value", Assert.Single(local.GetProperty("signatures").EnumerateArray()).GetProperty("label").GetString());
+
+            var uri = await server.RequestAsync("powershell/commandHelpUri", new { textDocument, position = new { line = 0, character = 25 } });
+            Assert.Equal("https://example.com/pow-help", uri.GetProperty("uri").GetString());
+            Assert.Equal("Get-PowHelpSample", uri.GetProperty("name").GetString());
+            Assert.Equal(JsonValueKind.Null, (await server.RequestAsync("powershell/commandHelpUri",
+                new { textDocument, position = new { line = 2, character = 3 } })).ValueKind);
+
+            var completions = await server.RequestAsync("textDocument/completion",
+                new { textDocument, position = new { line = 3, character = 15 } });
+            var item = Assert.Single(completions.EnumerateArray(), item => item.GetProperty("label").GetString() == "Get-PowHelpSample");
+            Assert.Equal("Get-PowHelpSample", item.GetProperty("data").GetProperty("command").GetString());
+            var resolved = await server.RequestAsync("completionItem/resolve", item);
+            var documentation = resolved.GetProperty("documentation").GetString()!;
+            Assert.StartsWith("Gets a *sample* for help tests.\n\n", documentation);
+            Assert.Contains("Get-PowHelpSample -Id <int> [-Force] [<CommonParameters>]", documentation);
+            await server.ShutdownAsync();
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("$PowDocumentVariable = 42\n$PowDocumentV", "$PowDocumentV", "PowDocumentVariable", "$PowDocumentVariable", 6)]
     [InlineData("$script:PowScoped = 1\n$script:PowSco", "$script:PowSco", "PowScoped", "$script:PowScoped", 6, "script:PowScoped")]
@@ -1733,7 +1837,8 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
                 itemDefaults = new { editRange = localRange },
                 items = new object[]
                 {
-                    new { label = "GET-LIVE", kind = 3, detail = "PowerShell session", textEditText = "Get-Live" },
+                    new { label = "GET-LIVE", kind = 3, detail = "PowerShell session", textEditText = "Get-Live",
+                        data = new { start, command = "Get-Live" } },
                     new { label = "Get-Static", kind = 3, detail = "Function in this document" },
                 },
             });
@@ -1744,8 +1849,9 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             var local = new { label = "Get-Static", kind = 3, detail = "Function in this document",
                 textEdit = new { range = localRange, newText = "Get-Static" } };
             var live = new { label = "GET-LIVE", kind = 3, detail = "PowerShell session",
-                textEdit = new { range = Range(1, 0, 1, replacementLength), newText = "Get-Live" } };
-            var expected = JsonSerializer.SerializeToElement(useLive ? new[] { live, local } : [local]);
+                textEdit = new { range = Range(1, 0, 1, replacementLength), newText = "Get-Live" },
+                data = new { start, command = "Get-Live" } };
+            var expected = JsonSerializer.SerializeToElement(useLive ? new object[] { live, local } : new object[] { local });
             Assert.True(JsonElement.DeepEquals(expected, result), result.GetRawText());
         }
         if (useLive)
@@ -2035,7 +2141,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         private readonly CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
         private int sequence;
 
-        internal NativeServer(string? pwshPath = null, bool dap = false)
+        internal NativeServer(string? pwshPath = null, bool dap = false, string? modulePath = null)
         {
             var path = Environment.GetEnvironmentVariable("POW_TEST_SERVER");
             Assert.False(string.IsNullOrEmpty(path), "Set POW_TEST_SERVER to the published native executable.");
@@ -2048,6 +2154,8 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             };
             if (pwshPath is not null)
                 startInfo.Environment["POW_PWSH"] = pwshPath;
+            if (modulePath is not null)
+                startInfo.Environment["PSModulePath"] = modulePath + Path.PathSeparator + Environment.GetEnvironmentVariable("PSModulePath");
             if (dap)
                 startInfo.ArgumentList.Add("dap");
             process = Process.Start(startInfo)!;
@@ -2060,7 +2168,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             bool? completionApplyKindSupport = null, bool? markupMessageSupport = null, object? signatureHelp = null,
             bool workDoneProgress = false, object? initializationOptions = null, bool semanticTokensRefresh = false,
             bool diagnosticsRefresh = false, string[]? positionEncodings = null, bool snippetEdits = false,
-            bool editorRequests = false, bool applyEdit = false)
+            bool editorRequests = false, bool applyEdit = false, string[]? hoverContentFormat = null)
         {
             object? completionList = completionApplyKindSupport is { } support
                 ? new { itemDefaults = completionItemDefaults, applyKindSupport = support }
@@ -2076,7 +2184,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
                 diagnostic, codeAction = new { codeActionLiteralSupport = new { } }, rename = new { prepareSupport = true },
                 rangeFormatting = new { rangesSupport = true }, foldingRange, codeLens = lensNavigation.HasValue ? new { } : null,
                 inlineCompletion = inlineCompletion ? new { } : null,
-                completion, signatureHelp,
+                completion, signatureHelp, hover = hoverContentFormat is null ? null : new { contentFormat = hoverContentFormat },
             } :
                 new { publishDiagnostics = new { versionSupport = true } };
             var initialized = await RequestAsync("initialize", new

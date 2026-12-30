@@ -9,9 +9,10 @@ internal sealed class IsolatedCompletionClient : IAsyncDisposable
     private int completing;
 
     internal async Task<CompletionReply?> TryCompleteAsync(string uri, string text, int offset, CancellationToken token,
-        bool hover = false)
+        CompletionRequestKind kind = CompletionRequestKind.Complete)
     {
-        // A hover never claims the flag, so it cannot make a completion give up.
+        bool hover = kind != CompletionRequestKind.Complete;
+        // Help requests never claim the flag, so they cannot make a completion give up.
         if (hover ? Volatile.Read(ref completing) != 0 : Interlocked.Exchange(ref completing, 1) != 0)
             return null;
 
@@ -19,7 +20,7 @@ internal sealed class IsolatedCompletionClient : IAsyncDisposable
         {
             var directory = Uri.TryCreate(uri, UriKind.Absolute, out var file) && file.IsFile && !file.IsUnc
                 ? Path.GetDirectoryName(file.LocalPath) : null;
-            var request = new CompletionRequest(CompletionProtocol.Version, "", text, offset, directory, Hover: hover);
+            var request = new CompletionRequest(CompletionProtocol.Version, "", text, offset, directory, Kind: kind);
             var reply = await worker.ExchangeAsync(
                 (stream, cancellation) => CompletionProtocol.SendAsync(stream, request, cancellation),
                 CompletionProtocol.ReceiveReplyAsync, token);

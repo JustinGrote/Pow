@@ -214,9 +214,9 @@ Start-TerminalSession
             }
             (Complete 'powarg -Day Mon').Choices.Text | Should -Be 'Monday'
             (Complete 'powsamp').Choices.Description | Should -Be 'A cached alias'
-            function Hover([string] $Text, [int] $Offset) {
+            function Hover([string] $Text, [int] $Offset, [PowerShellLsp.Worker.CompletionRequestKind] $Kind = 'Hover') {
                 $pipe = Connect
-                $hover = [PowerShellLsp.Worker.CompletionRequest]::new($version, $secret, $Text, $Offset, $null, 600, $true)
+                $hover = [PowerShellLsp.Worker.CompletionRequest]::new($version, $secret, $Text, $Offset, $null, 600, $Kind)
                 $null = [PowerShellLsp.Worker.CompletionProtocol]::SendAsync($pipe, $hover, $none).GetAwaiter().GetResult()
                 Receive $pipe
                 $pipe.Dispose()
@@ -231,6 +231,25 @@ Start-TerminalSession
             (Hover $shadowed ($shadowed.Length - 4)).Choices | Should -BeNullOrEmpty
             (Hover 'param($PowCachedValue) $PowCachedValue' 25).Choices | Should -BeNullOrEmpty
             (Hover 'Get-PowUnknown' 2).Status | Should -Be ([PowerShellLsp.Worker.CompletionStatus]::Ok)
+            # Command help for a cached command is answered while the session is busy, through aliases.
+            $text = 'powarg -Color red -Day '
+            $help = Hover $text $text.Length Command
+            $help.Status | Should -Be ([PowerShellLsp.Worker.CompletionStatus]::Ok)
+            $help.Start, $help.Length | Should -Be 0, 6
+            $help.Command.Name | Should -Be 'Get-PowArgument'
+            $help.Command.CommonParameters | Should -BeTrue
+            $help.Command.Bound | Should -Be 'Color', 'Day'
+            $help.Command.Active | Should -Be 'Day'
+            $help.Command.ParameterSets | Should -HaveCount 1
+            $set = $help.Command.ParameterSets[0]
+            $set.IsDefault | Should -BeTrue
+            $set.Parameters[0].Name, $set.Parameters[0].Position | Should -Be 'Color', 0
+            ($set.Parameters | Where-Object Name -EQ All).Type | Should -Be 'switch'
+            (Hover 'Get-PowArgument' 2).Command.Name | Should -Be 'Get-PowArgument'
+            # A command the cache does not know has to be looked up by the session, which is busy.
+            $unknown = Hover 'Get-PowUnknown -Name ' 21 Command
+            $unknown.Status | Should -Be ([PowerShellLsp.Worker.CompletionStatus]::Invoking)
+            $unknown.Purpose | Should -Be 'command help'
             (Complete 'Get-PowUnknown').Purpose | Should -BeLike 'command completion*'
             (Complete '$PowUnknown').Purpose | Should -BeLike 'variable completion*'
             (Complete '$PowCachedValue.').Purpose | Should -Be 'member or path completion'
