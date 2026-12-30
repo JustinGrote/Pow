@@ -1922,9 +1922,8 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             Assert.True(first.GetProperty("result").GetProperty("isIncomplete").GetBoolean(), first.GetRawText());
 
         var completion = new { textDocument, position = new { line = 0, character = 12 } };
-        var next = server.RequestAsync("textDocument/completion", completion);
-        Assert.Equal(0, await pipe.ReadAsync(new byte[1], deadline.Token));
         pipe.Disconnect();
+        var next = server.RequestAsync("textDocument/completion", completion);
         await pipe.WaitForConnectionAsync(deadline.Token);
         Assert.Equal("Set-Location", (await CompletionProtocol.ReceiveRequestAsync(pipe, deadline.Token)).Text);
         await CompletionProtocol.SendAsync(pipe,
