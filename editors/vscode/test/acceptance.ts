@@ -599,6 +599,42 @@ suite("PowerShell in VS Code", () => {
     }
   });
 
+  test("wraps the selection in a contributed try/catch/finally snippet", async () => {
+    const document = await workspace.openTextDocument({ language: "powershell", content: "Remove-Item $path\n" });
+    const editor = await window.showTextDocument(document, { selection: new Range(0, 0, 0, 17) });
+    editor.options = { insertSpaces: false };
+    try {
+      await commands.executeCommand("editor.action.insertSnippet", { langId: "powershell", name: "Try catch finally" });
+      assert.equal(document.getText(editor.selection), "Remove-Item $path");
+      await commands.executeCommand("jumpToNextSnippetPlaceholder");
+      assert.equal(document.getText(editor.selection), "[System.Exception]");
+      await commands.executeCommand("jumpToNextSnippetPlaceholder");
+      assert.equal(document.getText(editor.selection), "Write-Error -ErrorRecord $_");
+      assert.equal(document.getText(), "try {\n\tRemove-Item $path\n}\ncatch [System.Exception] {\n" +
+        "\tWrite-Error -ErrorRecord $_\n}\nfinally {\n\t\n}\n");
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
+  test("expands every contributed PowerShell snippet", async () => {
+    const extension = extensions.getExtension("pow.pow");
+    assert.ok(extension);
+    const snippets = JSON.parse(await readFile(join(extension.extensionPath, "snippets", "powershell.json"), "utf8")) as Record<string, unknown>;
+    const document = await workspace.openTextDocument({ language: "powershell", content: "" });
+    const editor = await window.showTextDocument(document);
+    try {
+      for (const name of Object.keys(snippets)) {
+        await editor.edit(edit => edit.delete(new Range(0, 0, document.lineCount, 0)));
+        await commands.executeCommand("editor.action.insertSnippet", { langId: "powershell", name });
+        const text = document.getText();
+        assert.ok(text.trim().length > 0 && !text.includes("${") && !/\$\d/.test(text), `${name} expanded to ${JSON.stringify(text)}`);
+      }
+    } finally {
+      await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
   test("opens the first local PowerShell call from a code lens", async () => {
     const document = await workspace.openTextDocument({
       language: "powershell",
