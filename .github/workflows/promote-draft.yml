@@ -75,12 +75,16 @@ jobs:
     needs: [retag, build]
     runs-on: ubuntu-26.04
     steps:
-      - name: 📥 Download stable VSIX artifacts
-        uses: actions/download-artifact@v7
-        with:
-          pattern: pow-*
-          path: ${{ github.workspace }}/artifacts/vscode
-          merge-multiple: true
+      - name: 📥 Download raw stable VSIX artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          & ./scripts/Download-RawVsixArtifacts.ps1 `
+            -RunId '${{ github.run_id }}' `
+            -Repository '${{ github.repository }}' `
+            -OutputDirectory '${{ github.workspace }}/artifacts/vscode'
       - name: 📤 Upload stable release assets
         env:
           GH_TOKEN: ${{ github.token }}
