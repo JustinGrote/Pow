@@ -46,7 +46,7 @@ public sealed class TerminalEditorClient
         try
         {
             await pipe.ConnectAsync(1500, timeout.Token).ConfigureAwait(false);
-            await EditorProtocol.SendAsync(pipe, new OpenFileRequest(EditorProtocol.Version, token, path), timeout.Token)
+            await EditorProtocol.SendAsync(pipe, new OpenFileRequest(token, path), timeout.Token)
                 .ConfigureAwait(false);
             return (await EditorProtocol.ReceiveReplyAsync(pipe, timeout.Token).ConfigureAwait(false)).Status;
         }

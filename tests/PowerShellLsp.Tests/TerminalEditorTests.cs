@@ -29,7 +29,7 @@ public sealed class TerminalEditorTests
             {
                 using var pipe = Client(session);
                 await pipe.ConnectAsync(deadline.Token);
-                await EditorProtocol.SendAsync(pipe, new OpenFileRequest(EditorProtocol.Version, credential ?? token, input),
+                await EditorProtocol.SendAsync(pipe, new OpenFileRequest(credential ?? token, input),
                     deadline.Token);
                 return (await EditorProtocol.ReceiveReplyAsync(pipe, deadline.Token)).Status;
             }
@@ -72,7 +72,7 @@ public sealed class TerminalEditorTests
         using var pipe = Client(session);
         await pipe.ConnectAsync(deadline.Token);
         string path = typeof(TerminalEditorTests).Assembly.Location;
-        await EditorProtocol.SendAsync(pipe, new OpenFileRequest(EditorProtocol.Version, token, path), deadline.Token);
+        await EditorProtocol.SendAsync(pipe, new OpenFileRequest(token, path), deadline.Token);
         await opening.Task.WaitAsync(deadline.Token);
         server.SetSession(new(null, null));
         await canceled.Task.WaitAsync(deadline.Token);
@@ -105,7 +105,7 @@ public sealed class TerminalEditorTests
         {
             using var pipe = Client(session);
             await pipe.ConnectAsync(deadline.Token);
-            await EditorProtocol.SendAsync(pipe, new OpenFileRequest(EditorProtocol.Version, token, path), deadline.Token);
+            await EditorProtocol.SendAsync(pipe, new OpenFileRequest(token, path), deadline.Token);
             return (await EditorProtocol.ReceiveReplyAsync(pipe, deadline.Token)).Status;
         }
 

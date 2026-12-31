@@ -52,11 +52,11 @@ public static class PowerShellCompletion
                     CompletionResultType.ProviderContainer => 19,
                     _ => 1,
                 })).ToArray();
-            return new(CompletionProtocol.Version, completion.ReplacementIndex, completion.ReplacementLength, choices);
+            return new(completion.ReplacementIndex, completion.ReplacementLength, choices);
         }
         catch (Exception ex) when (ex is RuntimeException or InvalidOperationException or ArgumentException)
         {
-            return new(CompletionProtocol.Version, 0, 0, [], CompletionStatus.Failed);
+            return new(0, 0, [], CompletionStatus.Failed);
         }
     }
 }

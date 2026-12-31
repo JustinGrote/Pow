@@ -19,7 +19,7 @@ internal sealed class IsolatedCompletionClient : IAsyncDisposable
         {
             var directory = Uri.TryCreate(uri, UriKind.Absolute, out var file) && file.IsFile && !file.IsUnc
                 ? Path.GetDirectoryName(file.LocalPath) : null;
-            var request = new CompletionRequest(CompletionProtocol.Version, "", text, offset, directory, Hover: hover);
+            var request = new CompletionRequest("", text, offset, directory, Hover: hover);
             var reply = await worker.ExchangeAsync(
                 (stream, cancellation) => CompletionProtocol.SendAsync(stream, request, cancellation),
                 CompletionProtocol.ReceiveReplyAsync, token);

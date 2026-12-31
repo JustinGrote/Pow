@@ -30,10 +30,10 @@ public sealed class GetPowAnalysisCommand : PSCmdlet
     {
         var deferred = StaticPowerShellParser.TryParse(text, out var ast, out var tokens, out var errors);
         if (deferred is not null)
-            return new(AnalysisProtocol.Version, [deferred], [], [], [], [], [], true, null, null, null, null);
+            return new([deferred], [], [], [], [], [], true, null, null, null, null);
 
         if (symbolsOnly)
-            return new(AnalysisProtocol.Version, [], StaticPowerShellSymbols.GetFunctions(ast!),
+            return new([], StaticPowerShellSymbols.GetFunctions(ast!),
                 [], [], [], [], false, GetTypeAnalysis(ast!, tokens, text, definitionsOnly: true), null, null, null);
 
         var functionAsts = ast!.FindAll(static node => node is FunctionDefinitionAst, true)
@@ -88,7 +88,7 @@ public sealed class GetPowAnalysisCommand : PSCmdlet
             (occurrences.Length > 0 || checkScriptParameters)
                 ? StaticPowerShellSymbols.GetParameterVariableUses(ast, text, occurrences)
                 : null;
-        return new(AnalysisProtocol.Version, diagnostics, functions, folds, highlights, occurrences, links,
+        return new(diagnostics, functions, folds, highlights, occurrences, links,
             hasDynamicInvocation, GetTypeAnalysis(ast, tokens, text, includeOutline: includeOutline),
             externalCalls?.ToArray(), functionCalls, parameterVariableUses);
     }

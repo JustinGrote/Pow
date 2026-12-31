@@ -76,7 +76,7 @@ internal sealed class TerminalEditorServer(Func<string, string, CancellationToke
                         var status = CryptographicOperations.FixedTimeEquals(tokenHash, SHA256.HashData(request.Token))
                             ? await OpenAsync(request.Path, Session.PipeName!, showDocument, timeout.Token)
                             : OpenFileStatus.Unauthorized;
-                        await EditorProtocol.SendAsync(pipe, new OpenFileReply(EditorProtocol.Version, status), timeout.Token);
+                        await EditorProtocol.SendAsync(pipe, new OpenFileReply(status), timeout.Token);
                     }
                     catch (OperationCanceledException) when (timeout.IsCancellationRequested && !token.IsCancellationRequested)
                     {

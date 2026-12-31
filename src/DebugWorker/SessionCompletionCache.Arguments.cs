@@ -123,7 +123,7 @@ internal sealed partial class SessionCompletionCache
         var validateSet = target.Attributes.FirstOrDefault(static attribute => attribute.Type == typeof(ValidateSetAttribute));
         var key = $"{info.Name}:{target.Name}";
         // Running the session's completion now could run the same code twice at once.
-        var pending = (new CompletionReply(CompletionProtocol.Version, 0, 0, []), (string?)null);
+        var pending = (new CompletionReply(0, 0, []), (string?)null);
         if (validateSet is not null || type.IsEnum)
         {
             string[]? values;

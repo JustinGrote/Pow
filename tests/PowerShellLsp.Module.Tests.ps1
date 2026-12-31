@@ -94,10 +94,9 @@ Start-TerminalSession
         $start.RedirectStandardOutput = $true
         $session = [Diagnostics.Process]::Start($start)
         $none = [Threading.CancellationToken]::None
-        $version = [PowerShellLsp.Worker.CompletionProtocol]::Version
         # The next client is only served promptly if this disconnected request is dropped.
-        $abandoned = [PowerShellLsp.Worker.CompletionRequest]::new($version, $secret, 'Get-ChildItem -Pa', 17, $null, 30000)
-        $request = [PowerShellLsp.Worker.CompletionRequest]::new($version, $secret, 'Get-ChildItem -Pa', 17, $null, 600)
+        $abandoned = [PowerShellLsp.Worker.CompletionRequest]::new($secret, 'Get-ChildItem -Pa', 17, $null, 30000)
+        $request = [PowerShellLsp.Worker.CompletionRequest]::new($secret, 'Get-ChildItem -Pa', 17, $null, 600)
         function Connect([int] $Timeout = 3000) {
             $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $name, 'InOut', 'Asynchronous')
             $pipe.Connect($Timeout)
@@ -108,7 +107,7 @@ Start-TerminalSession
         }
         function Complete([string] $Text) {
             $pipe = Connect
-            $cached = [PowerShellLsp.Worker.CompletionRequest]::new($version, $secret, $Text, $Text.Length, $null, 600)
+            $cached = [PowerShellLsp.Worker.CompletionRequest]::new($secret, $Text, $Text.Length, $null, 600)
             $null = [PowerShellLsp.Worker.CompletionProtocol]::SendAsync($pipe, $cached, $none).GetAwaiter().GetResult()
             Receive $pipe
             $pipe.Dispose()
@@ -216,7 +215,7 @@ Start-TerminalSession
             (Complete 'powsamp').Choices.Description | Should -Be 'A cached alias'
             function Hover([string] $Text, [int] $Offset) {
                 $pipe = Connect
-                $hover = [PowerShellLsp.Worker.CompletionRequest]::new($version, $secret, $Text, $Offset, $null, 600, $true)
+                $hover = [PowerShellLsp.Worker.CompletionRequest]::new($secret, $Text, $Offset, $null, 600, $true)
                 $null = [PowerShellLsp.Worker.CompletionProtocol]::SendAsync($pipe, $hover, $none).GetAwaiter().GetResult()
                 Receive $pipe
                 $pipe.Dispose()

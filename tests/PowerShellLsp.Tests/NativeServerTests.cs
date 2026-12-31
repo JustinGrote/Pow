@@ -1552,7 +1552,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         Assert.Equal(start + 1, request.Offset);
         if (delayed)
             Assert.True((await response).GetProperty("isIncomplete").GetBoolean());
-        await CompletionProtocol.SendAsync(pipe, new CompletionReply(CompletionProtocol.Version,
+        await CompletionProtocol.SendAsync(pipe, new CompletionReply(
             start, replacementLength, [new("Get-Live", "GET-LIVE", 3)]), deadline.Token);
 
         var localRange = Range(1, 0, 1, 4);
@@ -1615,7 +1615,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         var request = await CompletionProtocol.ReceiveRequestAsync(pipe, deadline.Token);
         Assert.InRange(request.TimeoutMilliseconds, 1, 2000);
 
-        await CompletionProtocol.SendAsync(pipe, new CompletionReply(CompletionProtocol.Version, 0, 0, [],
+        await CompletionProtocol.SendAsync(pipe, new CompletionReply(0, 0, [],
             CompletionStatus.Invoking, "parameter completion"), deadline.Token);
         var invoking = await server.ReadAsync();
         Assert.Equal("window/logMessage", invoking.GetProperty("method").GetString());
@@ -1638,7 +1638,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         Assert.True(response.GetProperty("result").GetProperty("isIncomplete").GetBoolean());
 
         await CompletionProtocol.SendAsync(pipe,
-            new CompletionReply(CompletionProtocol.Version, 0, 0, [], CompletionStatus.Busy), deadline.Token);
+            new CompletionReply(0, 0, [], CompletionStatus.Busy), deadline.Token);
         if (progressSupported)
         {
             var end = (await server.ReadAsync()).GetProperty("params");
@@ -1674,7 +1674,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         Assert.True((await response).GetProperty("isIncomplete").GetBoolean());
 
         await CompletionProtocol.SendAsync(pipe,
-            new CompletionReply(CompletionProtocol.Version, 0, 6, [new("Get-Live", "Get-Live", 3)]), deadline.Token);
+            new CompletionReply(0, 6, [new("Get-Live", "Get-Live", 3)]), deadline.Token);
         Assert.Equal(0, await pipe.ReadAsync(new byte[1], deadline.Token));
         pipe.Disconnect();
         await server.SendAsync("textDocument/didChange", null, new
@@ -1689,7 +1689,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             await pipe.WaitForConnectionAsync(deadline.Token);
             Assert.Equal(nextText, (await CompletionProtocol.ReceiveRequestAsync(pipe, deadline.Token)).Text);
             await CompletionProtocol.SendAsync(pipe,
-                new CompletionReply(CompletionProtocol.Version, 0, nextText.Length, [new("Get-Xitem", "Get-Xitem", 3)]),
+                new CompletionReply(0, nextText.Length, [new("Get-Xitem", "Get-Xitem", 3)]),
                 deadline.Token);
         }
         var completion = await next;
@@ -1768,7 +1768,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         await pipe.WaitForConnectionAsync(deadline.Token);
         Assert.Equal("Set-Location", (await CompletionProtocol.ReceiveRequestAsync(pipe, deadline.Token)).Text);
         await CompletionProtocol.SendAsync(pipe,
-            new CompletionReply(CompletionProtocol.Version, 0, 12, [new("Set-New", "Set-New", 3)]), deadline.Token);
+            new CompletionReply(0, 12, [new("Set-New", "Set-New", 3)]), deadline.Token);
         var result = await next;
         if (result.ValueKind == JsonValueKind.Object && result.GetProperty("isIncomplete").GetBoolean())
         {

@@ -111,7 +111,7 @@ internal sealed partial class LanguageServer
         try
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, rules.Changed.Token);
-            var request = new RuleRequest(RuleProtocol.Version, text, path, rules.Paths, configuration);
+            var request = new RuleRequest(text, path, rules.Paths, configuration);
             var reply = await ruleWorker.ExchangeAsync(
                 (stream, cancellation) => RuleProtocol.SendAsync(stream, request, cancellation),
                 RuleProtocol.ReceiveReplyAsync, linked.Token);
