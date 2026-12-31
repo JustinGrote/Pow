@@ -199,7 +199,7 @@ public static class RuleAnalysis
     }
 
     private static FormatResponse FormattingFailure(string message) =>
-        new(AnalysisProtocol.Version, [], message);
+        new([], message);
 
     /// <summary>Built-in findings from the static worker.</summary>
     public static RuleFinding[] AnalyzeBuiltin(string text, string? path, SpecterOptions? options = null)
@@ -211,11 +211,11 @@ public static class RuleAnalysis
     public static FormatResponse FormatBuiltin(string text, FormatOptions options)
     {
         if (StaticPowerShellParser.TryParse(text, out var ast, out var tokens, out var errors) is { } deferred)
-            return options.OnType ? new(AnalysisProtocol.Version, []) : FormattingFailure(deferred.Message);
+            return options.OnType ? new([]) : FormattingFailure(deferred.Message);
         if (errors.Length != 0 || ast is null)
-            return new(AnalysisProtocol.Version, []);
+            return new([]);
         if (options.OnType && options.Ranges is [{ } range] && !IsOnTypeFormattingLine(text, tokens, range.First))
-            return new(AnalysisProtocol.Version, []);
+            return new([]);
 
         try
         {
@@ -256,7 +256,7 @@ public static class RuleAnalysis
                 return FormattingFailure("The formatted script would exceed the PowerShell formatting size limit.");
 
             if (uniqueEdits.Count == 0)
-                return new(AnalysisProtocol.Version, []);
+                return new([]);
 
             var formatted = new StringBuilder(text);
             for (int i = uniqueEdits.Count - 1; i >= 0; i--)
@@ -273,7 +273,7 @@ public static class RuleAnalysis
             if (Corrections(result, resultAst, resultTokens).Length > 0)
                 return FormatSequentially(text, options);
 
-            return new(AnalysisProtocol.Version, uniqueEdits.ToArray());
+            return new(uniqueEdits.ToArray());
         }
         catch (Exception ex)
         {
@@ -415,7 +415,7 @@ public static class RuleAnalysis
                 result.Add(new(region.OriginalStart + prefix, region.OriginalEnd - suffix,
                     after.Substring(prefix, after.Length - prefix - suffix)));
         }
-        return new(AnalysisProtocol.Version, result.ToArray());
+        return new(result.ToArray());
     }
 
     public static RuleFinding[] Analyze(ScriptAnalyzer analyzer, string text, string? path, SpecterOptions? options = null)

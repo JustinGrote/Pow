@@ -18,7 +18,7 @@ internal static class TerminalCompletionClient
         {
             await pipe.ConnectAsync(400, timeout.Token);
             connected = true;
-            await CompletionProtocol.SendAsync(pipe, new CompletionRequest(CompletionProtocol.Version, endpoint.Secret, text,
+            await CompletionProtocol.SendAsync(pipe, new CompletionRequest(endpoint.Secret, text,
                 offset, TimeoutMilliseconds: (int)Math.Ceiling(sessionTimeout.TotalMilliseconds), Hover: hover), timeout.Token);
             var reply = await CompletionProtocol.ReceiveReplyAsync(pipe, timeout.Token);
             if (reply.Status == CompletionStatus.Invoking)
@@ -36,7 +36,7 @@ internal static class TerminalCompletionClient
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return connected ? new(CompletionProtocol.Version, 0, 0, [], CompletionStatus.Busy) : null;
+            return connected ? new(0, 0, [], CompletionStatus.Busy) : null;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or MessagePackSerializationException)
         {

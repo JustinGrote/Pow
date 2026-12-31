@@ -95,7 +95,7 @@ public sealed class TerminalCompletionSession : IDisposable
                         if (!StringComparer.Ordinal.Equals(request.Secret, secret))
                         {
                             await CompletionProtocol.SendAsync(pipe, new CompletionReply(
-                                CompletionProtocol.Version, 0, 0, [], CompletionStatus.Failed), timeout.Token);
+                                0, 0, [], CompletionStatus.Failed), timeout.Token);
                             continue;
                         }
 
@@ -112,7 +112,7 @@ public sealed class TerminalCompletionSession : IDisposable
                         }
                         // Sent first so the editor hears about it even if the session never answers.
                         await CompletionProtocol.SendAsync(pipe, new CompletionReply(
-                            CompletionProtocol.Version, 0, 0, [], CompletionStatus.Invoking, purpose), timeout.Token);
+                            0, 0, [], CompletionStatus.Invoking, purpose), timeout.Token);
                         var work = new PendingCompletion(request, new(TaskCreationOptions.RunContinuationsAsynchronously));
                         Interlocked.Exchange(ref pending, work);
                         requestReady();
@@ -128,7 +128,7 @@ public sealed class TerminalCompletionSession : IDisposable
                                 continue;
                             }
                             reply = work.Reply.Task.IsCompletedSuccessfully ? work.Reply.Task.Result :
-                                new(CompletionProtocol.Version, 0, 0, [], CompletionStatus.Busy);
+                                new(0, 0, [], CompletionStatus.Busy);
                         }
                         finally
                         {

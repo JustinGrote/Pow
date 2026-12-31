@@ -15,13 +15,13 @@ public sealed record CompletionEndpoint(string Name, string Secret)
 
 [GenerateShape]
 public sealed partial record CompletionRequest(
-    int Version, string Secret, string Text, int Offset, string? Directory = null, int TimeoutMilliseconds = 0,
+    string Secret, string Text, int Offset, string? Directory = null, int TimeoutMilliseconds = 0,
     // Asks for the description of the variable or command at Offset instead of completions.
     bool Hover = false);
 
 [GenerateShape]
 public sealed partial record CompletionReply(
-    int Version, int Start, int Length, CompletionChoice[] Choices, CompletionStatus Status = CompletionStatus.Ok,
+    int Start, int Length, CompletionChoice[] Choices, CompletionStatus Status = CompletionStatus.Ok,
     string? Purpose = null);
 
 public sealed record CompletionChoice(string Text, string Label, int Kind, string? Description = null,
@@ -32,7 +32,6 @@ public enum CompletionStatus { Ok, Busy, Failed, Invoking }
 
 public static class CompletionProtocol
 {
-    public const int Version = 4;
     public const int MaximumTextLength = 100_000;
     public const int MaximumChoices = 128;
     public const int MaximumDescriptionLength = 1024;
@@ -58,7 +57,7 @@ public static class CompletionProtocol
     private static CompletionRequest DecodeRequest(byte[] frame)
     {
         var request = Serializer.Deserialize<CompletionRequest>(frame);
-        if (request is not { Version: Version, Text.Length: <= MaximumTextLength, Offset: >= 0 } ||
+        if (request is not { Text.Length: <= MaximumTextLength, Offset: >= 0 } ||
             request.Offset > request.Text.Length || request.Directory is { Length: > 32_767 } ||
             request.TimeoutMilliseconds is < 0 or > MaximumTimeoutMilliseconds)
             throw new InvalidDataException("Invalid PowerShell session completion request.");
@@ -70,7 +69,7 @@ public static class CompletionProtocol
         var frame = await AnalysisProtocol.ReadFrameAsync(stream, token)
             ?? throw new EndOfStreamException("No PowerShell session response was received.");
         var reply = Serializer.Deserialize<CompletionReply>(frame);
-        if (reply is not { Version: Version, Choices.Length: <= MaximumChoices, Status: >= CompletionStatus.Ok and <= CompletionStatus.Invoking } ||
+        if (reply is not { Choices.Length: <= MaximumChoices, Status: >= CompletionStatus.Ok and <= CompletionStatus.Invoking } ||
             reply.Purpose is { Length: > 200 } ||
             reply.Choices.Any(static item =>
             item is not { Text.Length: > 0 and <= 2048, Label.Length: <= 2048, Kind: >= 1 and <= 25 } ||

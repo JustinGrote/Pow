@@ -5,7 +5,7 @@ using PolyType;
 namespace PowerShellLsp.Worker;
 
 [GenerateShape]
-public sealed partial record AnalysisRequest(int Version, string Text, bool SymbolsOnly = false, FormatOptions? Formatting = null,
+public sealed partial record AnalysisRequest(string Text, bool SymbolsOnly = false, FormatOptions? Formatting = null,
     bool IncludeOutline = false, bool IncludeLabels = false, RuleOptions? Rules = null);
 
 /// <summary>Asks for built-in Specter findings instead of analysis; the reply is a <see cref="RuleReply"/>.</summary>
@@ -14,7 +14,7 @@ public sealed record RuleOptions(string? Path, SpecterOptions? Configuration = n
 public sealed record SpecterOptions(string? Text, bool Psd, string? Directory, Dictionary<string, string>? EditorConfig);
 
 [GenerateShape]
-public sealed partial record FormatResponse(int Version, FormatEdit[] Edits, string? Error = null);
+public sealed partial record FormatResponse(FormatEdit[] Edits, string? Error = null);
 
 public sealed record FormatOptions(int TabSize, bool InsertSpaces, FormatLineRange[]? Ranges, bool OnType = false,
     string? Path = null, SpecterOptions? Configuration = null);
@@ -23,7 +23,7 @@ public sealed record FormatEdit(int Start, int End, string NewText);
 
 [GenerateShape]
 public sealed partial record AnalysisResponse(
-    int Version, ParseDiagnostic[] Diagnostics, FunctionSymbol[] Functions, Fold[] Folds, Highlight[] Highlights,
+    ParseDiagnostic[] Diagnostics, FunctionSymbol[] Functions, Fold[] Folds, Highlight[] Highlights,
     FunctionOccurrence[] Occurrences, FileLink[] Links, bool HasDynamicInvocation, TypeAnalysis? TypeInfo,
     CommandReference[]? ExternalCalls, FunctionCall[]? FunctionCalls, ParameterVariableUse[]? ParameterVariableUses);
 
@@ -65,7 +65,6 @@ public enum HighlightKind
 
 public static class AnalysisProtocol
 {
-    public const int Version = 22;
     public const string StaticParseDeferredCode = "PowerShellLspStaticParseDeferred";
     public const int MaximumTextLength = 1_000_000;
     public const int MaximumFormatEdits = 4096;
@@ -76,7 +75,7 @@ public static class AnalysisProtocol
     public static async Task SendRequestAsync(Stream stream, string text, CancellationToken cancellationToken,
         bool symbolsOnly = false, bool includeOutline = false, bool includeLabels = false)
     {
-        await WriteFrameAsync(stream, Serializer.Serialize(new AnalysisRequest(Version, text, symbolsOnly,
+        await WriteFrameAsync(stream, Serializer.Serialize(new AnalysisRequest(text, symbolsOnly,
             IncludeOutline: includeOutline, IncludeLabels: includeLabels)), cancellationToken);
     }
 
@@ -85,7 +84,7 @@ public static class AnalysisProtocol
         byte[] frame = await ReadFrameAsync(stream, cancellationToken)
             ?? throw new EndOfStreamException("The PowerShell analysis worker exited without a response.");
         AnalysisResponse? response = Serializer.Deserialize<AnalysisResponse>(frame);
-        if (response is not { Version: Version, Diagnostics: not null, Functions: not null, Folds: not null,
+        if (response is not { Diagnostics: not null, Functions: not null, Folds: not null,
                               Highlights: not null, Occurrences: not null, Links: not null } ||
             response.TypeInfo is { Definitions: null } or { References: null } ||
             response.ParameterVariableUses is { Length: > MaximumParameterVariableUses })
@@ -96,18 +95,18 @@ public static class AnalysisProtocol
 
     public static Task SendFormattingRequestAsync(Stream stream, string text, FormatOptions options,
         CancellationToken cancellationToken) =>
-        WriteFrameAsync(stream, Serializer.Serialize(new AnalysisRequest(Version, text, Formatting: options)), cancellationToken);
+        WriteFrameAsync(stream, Serializer.Serialize(new AnalysisRequest(text, Formatting: options)), cancellationToken);
 
     public static Task SendRulesRequestAsync(Stream stream, string text, string? path, CancellationToken cancellationToken,
         SpecterOptions? configuration = null) =>
-        WriteFrameAsync(stream, Serializer.Serialize(new AnalysisRequest(Version, text, Rules: new(path, configuration))), cancellationToken);
+        WriteFrameAsync(stream, Serializer.Serialize(new AnalysisRequest(text, Rules: new(path, configuration))), cancellationToken);
 
     public static async Task<FormatResponse> ReceiveFormattingResponseAsync(Stream stream, CancellationToken cancellationToken)
     {
         var frame = await ReadFrameAsync(stream, cancellationToken)
             ?? throw new EndOfStreamException("The PowerShell formatting worker exited without a response.");
         var response = Serializer.Deserialize<FormatResponse>(frame);
-        return response is { Version: Version, Edits.Length: <= MaximumFormatEdits }
+        return response is { Edits.Length: <= MaximumFormatEdits }
             ? response : throw new InvalidDataException("Invalid PowerShell formatting response.");
     }
 
@@ -118,7 +117,7 @@ public static class AnalysisProtocol
             return null;
 
         AnalysisRequest? request = Serializer.Deserialize<AnalysisRequest>(frame);
-        if (request is not { Version: Version, Text.Length: <= MaximumTextLength })
+        if (request is not { Text.Length: <= MaximumTextLength })
             throw new InvalidDataException("Invalid PowerShell analysis request.");
         if (request.IncludeOutline && (request.SymbolsOnly || request.Formatting is not null))
             throw new InvalidDataException("Invalid PowerShell outline request.");

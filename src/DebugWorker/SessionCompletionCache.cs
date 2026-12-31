@@ -118,7 +118,7 @@ internal sealed partial class SessionCompletionCache
     /// <summary>Answers a hover over a variable or command name that has a description.</summary>
     internal static CompletionReply Describe(SessionCompletionCache? cache, CompletionRequest request)
     {
-        var none = new CompletionReply(CompletionProtocol.Version, 0, 0, []);
+        var none = new CompletionReply(0, 0, []);
         if (cache is null || StaticPowerShellParser.TryParse(request.Text, out var ast, out _, out _) is not null || ast is null)
             return none;
 
@@ -144,7 +144,7 @@ internal sealed partial class SessionCompletionCache
             return none;
 
         var text = target.Extent.Text;
-        return description is null || text.Length > 2048 ? none : new(CompletionProtocol.Version,
+        return description is null || text.Length > 2048 ? none : new(
             target.Extent.StartOffset, text.Length, [new(text, text, kind, description)]);
     }
 
@@ -335,6 +335,6 @@ internal sealed partial class SessionCompletionCache
     private static CompletionReply? Reply(int start, int end, IEnumerable<CompletionChoice> matches)
     {
         var choices = matches.Take(CompletionProtocol.MaximumChoices).ToArray();
-        return choices.Length == 0 ? null : new(CompletionProtocol.Version, start, end - start, choices);
+        return choices.Length == 0 ? null : new(start, end - start, choices);
     }
 }

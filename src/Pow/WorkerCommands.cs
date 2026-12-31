@@ -26,12 +26,12 @@ public sealed class StartStaticWorkerCommand : PSCmdlet
                 RuleReply reply;
                 try
                 {
-                    reply = new(RuleProtocol.Version, RuleAnalysis.AnalyzeBuiltin(request.Text, rules.Path, rules.Configuration));
+                    reply = new(RuleAnalysis.AnalyzeBuiltin(request.Text, rules.Path, rules.Configuration));
                 }
                 catch (Exception ex)
                 {
                     Console.Error.WriteLine($"PowerShell rule analysis failed ({ex.GetType().Name}: {ex.Message}).");
-                    reply = new(RuleProtocol.Version, [], "Specter rule analysis failed; check the server log for details.");
+                    reply = new([], "Specter rule analysis failed; check the server log for details.");
                 }
                 RuleProtocol.SendAsync(output, reply, default).GetAwaiter().GetResult();
                 continue;
@@ -87,7 +87,7 @@ public sealed class StartRuleWorkerCommand : PSCmdlet
                 Console.Error.WriteLine($"PowerShell rule analysis failed ({ex.GetType().Name}: {ex.Message}).");
                 findings = [];
             }
-            RuleProtocol.SendAsync(output, new RuleReply(RuleProtocol.Version, findings), default).GetAwaiter().GetResult();
+            RuleProtocol.SendAsync(output, new RuleReply(findings), default).GetAwaiter().GetResult();
         }
     }
 }

@@ -4,16 +4,15 @@ using PolyType;
 namespace PowerShellLsp.Worker;
 
 [GenerateShape]
-public sealed partial record OpenFileRequest(int Version, byte[] Token, string Path);
+public sealed partial record OpenFileRequest(byte[] Token, string Path);
 
 [GenerateShape]
-public sealed partial record OpenFileReply(int Version, OpenFileStatus Status);
+public sealed partial record OpenFileReply(OpenFileStatus Status);
 
 public enum OpenFileStatus { Opened, Unauthorized, InvalidPath, MissingFile, EditorRejected, TimedOut }
 
 public static class EditorProtocol
 {
-    public const int Version = 1;
     internal const int MaximumPathLength = 32_767;
     private const int MaximumFrameLength = 100 * 1024;
     private static readonly MessagePackSerializer Serializer = new();
@@ -37,7 +36,7 @@ public static class EditorProtocol
         var frame = await AnalysisProtocol.ReadFrameAsync(pipe, token, MaximumFrameLength)
             ?? throw new EndOfStreamException();
         return Serializer.Deserialize<OpenFileRequest>(frame) is
-            { Version: Version, Token.Length: 32, Path.Length: > 0 and <= MaximumPathLength } request
+            { Token.Length: 32, Path.Length: > 0 and <= MaximumPathLength } request
             ? request : throw new InvalidDataException("Invalid PowerShell editor request.");
     }
 
@@ -46,7 +45,7 @@ public static class EditorProtocol
         var frame = await AnalysisProtocol.ReadFrameAsync(pipe, token, MaximumFrameLength)
             ?? throw new EndOfStreamException();
         return Serializer.Deserialize<OpenFileReply>(frame) is
-            { Version: Version, Status: >= OpenFileStatus.Opened and <= OpenFileStatus.TimedOut } reply
+            { Status: >= OpenFileStatus.Opened and <= OpenFileStatus.TimedOut } reply
             ? reply : throw new InvalidDataException("Invalid PowerShell editor response.");
     }
 }
