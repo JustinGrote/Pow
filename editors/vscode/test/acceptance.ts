@@ -600,7 +600,7 @@ suite("PowerShell in VS Code", () => {
   });
 
   test("adds editable comment-based help to the selected function", async () => {
-    const source = "function Get-HelpTarget {}\n";
+    const source = "function Get-HelpTarget {\n  param([Parameter(Mandatory)][string]$Name)\n}\n";
     const document = await workspace.openTextDocument({ language: "powershell", content: source });
     const name = new Range(0, 9, 0, 23);
     const editor = await window.showTextDocument(document, { selection: name });
@@ -614,15 +614,22 @@ suite("PowerShell in VS Code", () => {
       }, "The editor did not register the comment-based help code action");
       assert.ok(action?.edit);
       assert.ok(await workspace.applyEdit(action.edit));
-      assert.equal(document.getText(editor.selection), "Briefly describe what this function does.");
-      await commands.executeCommand("type", { text: "Summarizes the target." });
-      await commands.executeCommand("jumpToNextSnippetPlaceholder");
-      assert.equal(document.getText(editor.selection), "Describe how to use this function.");
-      await commands.executeCommand("type", { text: "Run it without arguments." });
-      await commands.executeCommand("jumpToNextSnippetPlaceholder");
+      const fields: [string, string][] = [
+        ["Briefly describe what this function does.", "Summarizes the target."],
+        ["Describe how to use this function.", "Run it with a name."],
+        ["Describe the Name parameter.", "The name to use."],
+        ["Get-HelpTarget", "Get-HelpTarget -Name Example"],
+        ["Add any additional notes.", "None."],
+      ];
+      for (const [placeholder, value] of fields) {
+        assert.equal(document.getText(editor.selection), placeholder);
+        await commands.executeCommand("type", { text: value });
+        await commands.executeCommand("jumpToNextSnippetPlaceholder");
+      }
       assert.equal(document.getText(), "<#\n.SYNOPSIS\nSummarizes the target.\n\n" +
-        ".DESCRIPTION\nRun it without arguments.\n#>\n" + source);
-      assert.equal(await findHelp(new Range(7, 9, 7, 23)), undefined);
+        ".DESCRIPTION\nRun it with a name.\n\n.PARAMETER Name\nThe name to use.\n\n" +
+        ".EXAMPLE\nGet-HelpTarget -Name Example\n\n.NOTES\nNone.\n#>\n" + source);
+      assert.equal(await findHelp(new Range(16, 9, 16, 23)), undefined);
     } finally {
       await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
     }
