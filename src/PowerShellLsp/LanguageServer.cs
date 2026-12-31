@@ -240,8 +240,8 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
     public async Task<DiagnosticReport> Diagnostics(DocumentDiagnosticParams value, CancellationToken cancellationToken)
     {
         var path = LocalPath(value.TextDocument.Uri);
-        var (document, result, rules, obsolete) = await WithAnalysisAsync(new(value.TextDocument), (document, result) =>
-            (document, result, AnalyzeRules(document, path, document.Obsolete.Token), document.Obsolete.Token),
+        var (document, result, rules, obsolete, generation) = await WithAnalysisAsync(new(value.TextDocument), (document, result) =>
+            (document, result, AnalyzeRules(document, path, document.Obsolete.Token), document.Obsolete.Token, runspaceRulesGeneration),
             cancellationToken, value.WorkDoneToken);
         try
         {
@@ -251,7 +251,7 @@ internal sealed partial class LanguageServer(PowerShellWorker worker, IsolatedCo
                 if (obsolete.IsCancellationRequested)
                     throw new LocalRpcException("The document changed.") { ErrorCode = -32801 };
                 // A runspace-rule setting change replaced the rule results this request waited for.
-                if (document.Rules != rules)
+                if (runspaceRulesGeneration != generation || document.Rules != rules)
                     throw new LocalRpcException("PowerShell rule settings changed.")
                     {
                         ErrorCode = -32802,

@@ -7,6 +7,7 @@ internal sealed partial class LanguageServer
 {
     // Null disables runspace rules. Only a trusted client enables them.
     private RunspaceRules? runspaceRules;
+    private long runspaceRulesGeneration;
     private string? specterConfigurationPath;
 
     private SpecterConfiguration CaptureSpecterConfiguration()
@@ -64,6 +65,7 @@ internal sealed partial class LanguageServer
         {
             if (next is null ? runspaceRules is null : runspaceRules?.Paths.SequenceEqual(next, StringComparer.Ordinal) == true)
                 return;
+            runspaceRulesGeneration++;
             runspaceRules?.Changed.Cancel();
             runspaceRules = next is null ? null : new(next, new());
             // A fresh worker reloads rule modules and assemblies, which a running process cannot unload.
