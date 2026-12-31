@@ -32,82 +32,14 @@ jobs:
     steps:
       - name: 🚚 Checkout
         uses: actions/checkout@v5
-      - name: ⚙️ Setup development environment
-        uses: ./.github/actions/setup-development
-      - name: 👷 Build Native Host and Module
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          dotnet publish src/PowerShellLsp -c Release -o artifacts/server '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
-          dotnet publish src/Pow -c Release -o artifacts/server/module/lib '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
-      - name: 🧪 Xunit
-        id: xunit
-        run: |
-          $hostName = if ($IsWindows) { 'pow.exe' } else { 'pow' }
-          $env:POW_TEST_SERVER = (Resolve-Path "./artifacts/server/$hostName").Path
-          dotnet test tests/PowerShellLsp.Tests --results-directory ./artifacts/test-results --logger 'trx;LogFileName=xunit.trx' '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
-      - name: 🧪 Pester
-        id: pester
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          Import-Module Pester -RequiredVersion 6.3.0 -ErrorAction Stop
-          Invoke-Pester -Configuration @{
-            Run = @{ Path = './tests/PowerShellLsp.Module.Tests.ps1'; Exit = $true }
-            TestResult = @{ Enabled = $true; OutputFormat = 'NUnit3'; OutputPath = './artifacts/test-results/pester.xml' }
-          }
-      - name: 📦 Package VS Code extension
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $manifest = Get-Content ./editors/vscode/package.json -Raw | ConvertFrom-Json
-          $releaseVersion = if ($env:GITHUB_REF -eq 'refs/heads/main') {
-            $patch = [int]$manifest.version.Split('.')[2] + [int]$env:GITHUB_RUN_NUMBER
-            "$($manifest.version.Split('.')[0]).$($manifest.version.Split('.')[1]).$patch"
-          } else {
-            $manifest.version
-          }
-          & ./scripts/Build-VSCodeExtension.ps1 -Version $releaseVersion
-      - name: 🧪 Run acceptance against the installed VS Code extension
-        id: vscode
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $env:POW_TEST_VSIX = (Resolve-Path ./artifacts/vscode/*.vsix).Path
-          $null = New-Item -ItemType Directory -Force -Path ./artifacts/test-results
-          $env:POW_TEST_REPORT_DIR = (Resolve-Path ./artifacts/test-results).Path
-          & ./scripts/Test-Worktree.ps1 -Suite VSCode -CodeVersion 1.151.1
-      - name: ✅ Report xUnit results
-        if: ${{ !cancelled() && steps.xunit.outcome != 'skipped' }}
-        uses: dorny/test-reporter@v3
+      - name: 🧪 Build and test
+        uses: ./.github/actions/build-and-test
         with:
-          name: xUnit
-          report-title: xUnit
-          path: artifacts/test-results/xunit.trx
-          reporter: dotnet-trx
-      - name: ✅ Report Pester results
-        if: ${{ !cancelled() && steps.pester.outcome != 'skipped' }}
-        uses: dorny/test-reporter@v3
-        with:
-          name: Pester
-          report-title: Pester
-          path: artifacts/test-results/pester.xml
-          reporter: dotnet-nunit
-      - name: ✅ Report VS Code results
-        if: ${{ !cancelled() && steps.vscode.outcome != 'skipped' }}
-        uses: dorny/test-reporter@v3
-        with:
-          name: VSCode
-          report-title: VSCode
-          path: artifacts/test-results/vscode-*.json
-          reporter: mocha-json
-      - name: 📦 Upload VS Code extension artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: pow-${{ matrix.os }}
-          path: artifacts/vscode/*.vsix
-          archive: false
-          if-no-files-found: error
+          artifact-name: pow-${{ matrix.os }}
 
   draft-release:
     name: 📦 Draft GitHub release
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build.result == 'success'
     needs: build
     runs-on: ubuntu-26.04
     permissions:
@@ -121,7 +53,7 @@ jobs:
         uses: actions/download-artifact@v7
         with:
           pattern: pow-*
-          path: artifacts/vscode
+          path: ${{ github.workspace }}/artifacts/vscode
           merge-multiple: true
       - name: 🏷️ Create draft release
         env:
@@ -129,16 +61,17 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $manifest = Get-Content ./editors/vscode/package.json -Raw | ConvertFrom-Json
-          $versionParts = $manifest.version.Split('.')
-          $releaseVersion = "$($versionParts[0]).$($versionParts[1]).$([int]$versionParts[2] + [int]${{ github.run_number }})"
-          $tag = "v$releaseVersion-$($env:GITHUB_SHA.Substring(0, 12))"
-          $vsix = Get-ChildItem ./artifacts/vscode -Filter *.vsix -File
+          $tag = (& ./scripts/Resolve-ReleaseTag.ps1 -Prerelease).Trim()
+          $releaseVersion = $tag.TrimStart('v')
+          $downloadDirectory = (Resolve-Path -LiteralPath "${{ github.workspace }}/artifacts/vscode").Path
+          $vsix = @(Get-ChildItem -LiteralPath $downloadDirectory -Filter '*.vsix' -File -Recurse)
           if (@($vsix).Count -ne 6) {
+            Write-Host "VSIX download directory: $downloadDirectory"
+            Get-ChildItem -LiteralPath $downloadDirectory -Recurse | ForEach-Object { Write-Host $_.FullName }
             throw "Expected 6 platform VSIX artifacts, found $(@($vsix).Count)."
           }
-          $previousTag = gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName'
-          $arguments = @('release', 'create', $tag, '--draft', '--title', "Pow $releaseVersion", '--generate-notes')
+          $previousTag = gh release list --exclude-drafts --limit 1000 --json tagName,isPrerelease --jq '[.[] | select(.isPrerelease == false)][0].tagName'
+          $arguments = @('release', 'create', $tag, '--draft', '--prerelease', '--title', "Pow $releaseVersion", '--generate-notes')
           if ($previousTag) {
             $arguments += '--notes-start-tag', $previousTag
           }
