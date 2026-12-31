@@ -1,0 +1,101 @@
+name: Build and test
+description: Build, test, package, report, and upload a VSIX for the current platform
+
+inputs:
+  release-version:
+    description: Optional explicit package version
+    required: false
+    default: ''
+  artifact-name:
+    description: Uploaded VSIX artifact name
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: ⚙️ Setup development environment
+      uses: ./.github/actions/setup-development
+    - name: 👷 Build Native Host and Module
+      shell: pwsh
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        dotnet publish src/PowerShellLsp -c Release -o artifacts/server '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
+        dotnet publish src/Pow -c Release -o artifacts/server/module/lib '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
+    - name: 🧪 Xunit
+      id: xunit
+      shell: pwsh
+      run: |
+        $hostName = if ($IsWindows) { 'pow.exe' } else { 'pow' }
+        $env:POW_TEST_SERVER = (Resolve-Path "./artifacts/server/$hostName").Path
+        dotnet test tests/PowerShellLsp.Tests --results-directory ./artifacts/test-results --logger 'trx;LogFileName=xunit.trx' '-p:ErrorLog=build-errors.sarif%2Cversion=2.1'
+    - name: 🧪 Pester
+      id: pester
+      shell: pwsh
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        Import-Module Pester -RequiredVersion 6.3.0 -ErrorAction Stop
+        Invoke-Pester -Configuration @{
+          Run = @{ Path = './tests/PowerShellLsp.Module.Tests.ps1'; Exit = $true }
+          TestResult = @{ Enabled = $true; OutputFormat = 'NUnit3'; OutputPath = './artifacts/test-results/pester.xml' }
+        }
+    - name: 📦 Package VS Code extension
+      env:
+        RELEASE_VERSION: ${{ inputs.release-version }}
+        GH_TOKEN: ${{ github.token }}
+      shell: pwsh
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        $releaseVersion = $env:RELEASE_VERSION
+        if ($releaseVersion.StartsWith('v')) {
+          $releaseVersion = $releaseVersion.TrimStart('v')
+        }
+        if (-not $releaseVersion) {
+          $releaseVersion = if ($env:GITHUB_REF -eq 'refs/heads/main') {
+            $tag = & ./scripts/Resolve-ReleaseTag.ps1 -Prerelease
+            $tag.TrimStart('v')
+          } else {
+            $manifest = Get-Content ./editors/vscode/package.json -Raw | ConvertFrom-Json
+            $manifest.version
+          }
+        }
+        & ./scripts/Build-VSCodeExtension.ps1 -Version $releaseVersion
+    - name: 🧪 Run acceptance against the installed VS Code extension
+      id: vscode
+      shell: pwsh
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        $env:POW_TEST_VSIX = (Resolve-Path ./artifacts/vscode/*.vsix).Path
+        $null = New-Item -ItemType Directory -Force -Path ./artifacts/test-results
+        $env:POW_TEST_REPORT_DIR = (Resolve-Path ./artifacts/test-results).Path
+        & ./scripts/Test-Worktree.ps1 -Suite VSCode -CodeVersion 1.151.1
+    - name: ✅ Report xUnit results
+      if: ${{ !cancelled() && steps.xunit.outcome != 'skipped' }}
+      uses: dorny/test-reporter@v3
+      with:
+        name: xUnit
+        report-title: xUnit
+        path: artifacts/test-results/xunit.trx
+        reporter: dotnet-trx
+    - name: ✅ Report Pester results
+      if: ${{ !cancelled() && steps.pester.outcome != 'skipped' }}
+      uses: dorny/test-reporter@v3
+      with:
+        name: Pester
+        report-title: Pester
+        path: artifacts/test-results/pester.xml
+        reporter: dotnet-nunit
+    - name: ✅ Report VS Code results
+      if: ${{ !cancelled() && steps.vscode.outcome != 'skipped' }}
+      uses: dorny/test-reporter@v3
+      with:
+        name: VSCode
+        report-title: VSCode
+        path: artifacts/test-results/vscode-*.json
+        reporter: mocha-json
+    - name: 📦 Upload VS Code extension artifact
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: artifacts/vscode/*.vsix
+        archive: false
+        if-no-files-found: error

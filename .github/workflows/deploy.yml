@@ -10,6 +10,7 @@ permissions:
 jobs:
   vscode-marketplace:
     name: 🚀 VS Code Marketplace
+    if: ${{ !github.event.release.prerelease && !github.event.release.draft }}
     runs-on: ubuntu-26.04
     environment:
       name: Visual Studio Marketplace
@@ -30,21 +31,26 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $null = New-Item -ItemType Directory -Force -Path ./artifacts/release
-          gh release download '${{ github.event.release.tag_name }}' --repo '${{ github.repository }}' --pattern '*.vsix' --dir ./artifacts/release
-          $vsix = @(Get-ChildItem ./artifacts/release -Filter *.vsix -File)
+          $downloadDirectory = Join-Path '${{ github.workspace }}' 'artifacts/release'
+          $null = New-Item -ItemType Directory -Force -Path $downloadDirectory
+          gh release download '${{ github.event.release.tag_name }}' --repo '${{ github.repository }}' --pattern '*.vsix' --dir $downloadDirectory
+          $vsix = @(Get-ChildItem -LiteralPath $downloadDirectory -Filter '*.vsix' -File -Recurse)
           if ($vsix.Count -ne 6) {
+            Write-Host "VSIX download directory: $downloadDirectory"
+            Get-ChildItem -LiteralPath $downloadDirectory -Recurse | ForEach-Object { Write-Host $_.FullName }
             throw "Expected 6 platform VSIX artifacts, found $($vsix.Count)."
           }
       - name: 📦 Publish to VS Code Marketplace
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $files = @(Get-ChildItem ./artifacts/release -Filter *.vsix -File | ForEach-Object { $_.FullName })
+          $downloadDirectory = Join-Path '${{ github.workspace }}' 'artifacts/release'
+          $files = @(Get-ChildItem -LiteralPath $downloadDirectory -Filter '*.vsix' -File -Recurse | ForEach-Object { $_.FullName })
           bun x @vscode/vsce@4.1.1 publish --oidc --packagePath $files
 
   open-vsx:
     name: 🚀 Open VSX Registry
+    if: ${{ !github.event.release.prerelease && !github.event.release.draft }}
     runs-on: ubuntu-26.04
     environment:
       name: Open VSX Registry
@@ -65,15 +71,19 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $null = New-Item -ItemType Directory -Force -Path ./artifacts/release
-          gh release download '${{ github.event.release.tag_name }}' --repo '${{ github.repository }}' --pattern '*.vsix' --dir ./artifacts/release
-          $vsix = @(Get-ChildItem ./artifacts/release -Filter *.vsix -File)
+          $downloadDirectory = Join-Path '${{ github.workspace }}' 'artifacts/release'
+          $null = New-Item -ItemType Directory -Force -Path $downloadDirectory
+          gh release download '${{ github.event.release.tag_name }}' --repo '${{ github.repository }}' --pattern '*.vsix' --dir $downloadDirectory
+          $vsix = @(Get-ChildItem -LiteralPath $downloadDirectory -Filter '*.vsix' -File -Recurse)
           if ($vsix.Count -ne 6) {
+            Write-Host "VSIX download directory: $downloadDirectory"
+            Get-ChildItem -LiteralPath $downloadDirectory -Recurse | ForEach-Object { Write-Host $_.FullName }
             throw "Expected 6 platform VSIX artifacts, found $($vsix.Count)."
           }
       - name: 📦 Publish to Open VSX
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          $files = @(Get-ChildItem ./artifacts/release -Filter *.vsix -File | ForEach-Object { $_.FullName })
+          $downloadDirectory = Join-Path '${{ github.workspace }}' 'artifacts/release'
+          $files = @(Get-ChildItem -LiteralPath $downloadDirectory -Filter '*.vsix' -File -Recurse | ForEach-Object { $_.FullName })
           bun x ovsx@1.2.0 publish --trusted-publishing --packagePath $files

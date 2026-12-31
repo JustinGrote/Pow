@@ -1,0 +1,103 @@
+name: 🚀 Promote draft release
+
+on:
+  release:
+    types: [edited]
+
+permissions:
+  contents: write
+
+jobs:
+  retag:
+    name: 🏷️ Retag draft release
+    if: github.event.release.draft && !github.event.release.prerelease && contains(github.event.release.tag_name, '-beta')
+    runs-on: ubuntu-26.04
+    outputs:
+      stable_tag: ${{ steps.retag.outputs.stable_tag }}
+    steps:
+      - name: 🚚 Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.release.target_commitish }}
+      - name: ⚙️ Setup development environment
+        uses: ./.github/actions/setup-development
+      - name: 🏷️ Change beta draft to stable tag
+        id: retag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BETA_TAG: ${{ github.event.release.tag_name }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $stableTag = (& ./scripts/Resolve-ReleaseTag.ps1 -Stable).Trim()
+          $betaTag = $env:BETA_TAG
+
+          $assetNames = @(gh release view $betaTag --repo '${{ github.repository }}' --json assets --jq '.assets[].name')
+          foreach ($assetName in $assetNames) {
+            if ($assetName) {
+              & gh release delete-asset $betaTag $assetName --repo '${{ github.repository }}' --yes
+            }
+          }
+
+          & gh release edit $betaTag --repo '${{ github.repository }}' --tag $stableTag --draft --prerelease=false --title "Pow $($stableTag.TrimStart('v'))" --generate-notes
+          "stable_tag=$stableTag" >> $env:GITHUB_OUTPUT
+
+  build:
+    name: 🖥️ Rebuild stable draft
+    needs: retag
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-26.04
+          - os: ubuntu-26.04-arm
+          - os: macos-15-intel
+          - os: macos-15
+          - os: windows-2025
+          - os: windows-11-arm
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: 🚚 Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.release.target_commitish }}
+      - name: 🧪 Build and test
+        uses: ./.github/actions/build-and-test
+        with:
+          release-version: ${{ needs.retag.outputs.stable_tag }}
+          artifact-name: pow-${{ matrix.os }}
+
+  upload:
+    name: 📦 Attach stable release artifacts
+    needs: [retag, build]
+    runs-on: ubuntu-26.04
+    steps:
+      - name: 📥 Download stable VSIX artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: pow-*
+          path: ${{ github.workspace }}/artifacts/vscode
+          merge-multiple: true
+      - name: 📤 Upload stable release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STABLE_TAG: ${{ needs.retag.outputs.stable_tag }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $downloadDirectory = (Resolve-Path -LiteralPath "${{ github.workspace }}/artifacts/vscode").Path
+          $vsix = @(Get-ChildItem -LiteralPath $downloadDirectory -Filter '*.vsix' -File -Recurse)
+          if ($vsix.Count -ne 6) {
+            throw "Expected 6 platform VSIX artifacts, found $($vsix.Count)."
+          }
+
+          $previousTag = gh release list --exclude-drafts --limit 1000 --json tagName,isPrerelease --jq '[.[] | select(.isPrerelease == false)][0].tagName'
+          $arguments = @('release', 'edit', $env:STABLE_TAG, '--repo', '${{ github.repository }}', '--draft', '--prerelease=false', '--generate-notes')
+          if ($previousTag) {
+            $arguments += '--notes-start-tag', $previousTag
+          }
+          & gh @arguments
+          & gh release upload $env:STABLE_TAG $vsix.FullName --repo '${{ github.repository }}' --clobber

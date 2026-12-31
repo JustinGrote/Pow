@@ -48,7 +48,9 @@ The [CI workflow](.github/workflows/ci.yml) builds and tests the installed packa
 
 ### GitHub release deployment
 
-Each push to `main` builds Linux, macOS, and Windows VSIX packages for x64 and arm64, runs CI, and creates a draft GitHub release with all six VSIX artifacts. The draft tag and package version are derived from the base extension version plus the workflow run number. Release notes are generated from changes since the latest published release.
+Each push to `main` builds Linux, macOS, and Windows VSIX packages for x64 and arm64, runs CI, and creates a prerelease draft GitHub release with all six VSIX artifacts. Draft tags use CalVer and beta numbering, such as `v2026.12.1-beta1` and `v2026.12.1-beta2`. The patch increments for later releases in the same month; a month change resets the patch to `1`, such as `v2026.12.1` to `v2027.1.1`.
+
+Change a beta draft's prerelease checkbox from enabled to disabled to promote it. The promote-draft workflow retags it as the matching stable CalVer tag, rebuilds and tests all six platform packages, regenerates notes, and replaces the draft assets.
 
 Publishing the draft release triggers [.github/workflows/deploy.yml](.github/workflows/deploy.yml). The workflow downloads the attached VSIX packages and publishes them to the Visual Studio Marketplace and Open VSX. GitHub Actions deployment environments named `Visual Studio Marketplace - pow.pow` and `Open VSX - pow.pow` record the separate target results and link to their registry pages.
 
