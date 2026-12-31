@@ -18,7 +18,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, macos-15, windows-2025]
+        include:
+          - os: ubuntu-26.04
+          - os: ubuntu-26.04-arm
+          - os: macos-15-intel
+          - os: macos-15
+          - os: windows-2025
+          - os: windows-11-arm
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -51,7 +57,14 @@ jobs:
       - name: 📦 Package VS Code extension
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          & ./scripts/Build-VSCodeExtension.ps1
+          $manifest = Get-Content ./editors/vscode/package.json -Raw | ConvertFrom-Json
+          $releaseVersion = if ($env:GITHUB_REF -eq 'refs/heads/main') {
+            $patch = [int]$manifest.version.Split('.')[2] + [int]$env:GITHUB_RUN_NUMBER
+            "$($manifest.version.Split('.')[0]).$($manifest.version.Split('.')[1]).$patch"
+          } else {
+            $manifest.version
+          }
+          & ./scripts/Build-VSCodeExtension.ps1 -Version $releaseVersion
       - name: 🧪 Run acceptance against the installed VS Code extension
         id: vscode
         run: |
@@ -91,3 +104,43 @@ jobs:
           path: artifacts/vscode/*.vsix
           archive: false
           if-no-files-found: error
+
+  draft-release:
+    name: 📦 Draft GitHub release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    steps:
+      - name: 🚚 Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: 📥 Download VSIX artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: pow-*
+          path: artifacts/vscode
+          merge-multiple: true
+      - name: 🏷️ Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $manifest = Get-Content ./editors/vscode/package.json -Raw | ConvertFrom-Json
+          $versionParts = $manifest.version.Split('.')
+          $releaseVersion = "$($versionParts[0]).$($versionParts[1]).$([int]$versionParts[2] + [int]${{ github.run_number }})"
+          $tag = "v$releaseVersion-$($env:GITHUB_SHA.Substring(0, 12))"
+          $vsix = Get-ChildItem ./artifacts/vscode -Filter *.vsix -File
+          if (@($vsix).Count -ne 6) {
+            throw "Expected 6 platform VSIX artifacts, found $(@($vsix).Count)."
+          }
+          $previousTag = gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName'
+          $arguments = @('release', 'create', $tag, '--draft', '--title', "Pow $releaseVersion", '--generate-notes')
+          if ($previousTag) {
+            $arguments += '--notes-start-tag', $previousTag
+          }
+          $arguments += $vsix.FullName
+          & gh @arguments
