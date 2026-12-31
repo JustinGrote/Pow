@@ -10,169 +10,6 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
 {
     private const string Uri = "file:///test.ps1";
 
-    [Theory]
-    [InlineData("pow-d-d8175f01b2814a0687cfbd2ecaf61181", true)]
-    [InlineData("pow-d-d8175f01b2814a0687cfbd2ecaf6118g", false)]
-    [InlineData("pow-lsp-dap-d8175f01b2814a0687cfbd2ecaf61181", true)]
-    [InlineData("pow-dap-d8175f01b2814a0687cfbd2ecaf61181", true)]
-    [InlineData("pow-dap-d8175f01b2814a0687cfbd2ecaf6118g", false)]
-    [InlineData("pow-lsp-dap-d8175f01b2814a0687cfbd2ecaf6118g", false)]
-    [InlineData("dotnet-diagnostic-2997", false)]
-    [InlineData(null, false)]
-    public void DebugAttachOnlyAcceptsOwnedEndpointNames(string? name, bool expected) =>
-        Assert.Equal(expected, DebugProtocol.IsTerminalPipeName(name));
-
-    [Fact]
-    public async Task DebugAdapterRejectsInvalidLaunchArgumentsAndBreakpointOptions()
-    {
-        string script = Path.GetTempFileName();
-        try
-        {
-            await using var server = new NativeServer(pwshPath: "no-such-powershell-executable", dap: true);
-            Assert.True((await server.DebugRequestAsync("initialize", new { })).GetProperty("success").GetBoolean());
-            foreach (object args in new object[] { "one argument", new object[] { "literal", 42 } })
-            {
-                var invalid = await server.DebugRequestAsync("launch", new { script, args });
-                Assert.False(invalid.GetProperty("success").GetBoolean());
-                Assert.Contains("positional strings", invalid.GetProperty("message").GetString());
-            }
-            var logpoint = await server.DebugRequestAsync("setBreakpoints", new
-            {
-                source = new { path = script }, breakpoints = new[] { new { line = 1, logMessage = 42 } },
-            });
-            Assert.False(logpoint.GetProperty("success").GetBoolean());
-            Assert.Contains("'logMessage' must be a string", logpoint.GetProperty("message").GetString());
-            var invalidHitCount = await server.DebugRequestAsync("setBreakpoints", new
-            {
-                source = new { path = script }, breakpoints = new[] { new { line = 1, hitCondition = ">= 2" } },
-            });
-            Assert.False(invalidHitCount.GetProperty("success").GetBoolean());
-            Assert.Contains("positive whole number", invalidHitCount.GetProperty("message").GetString());
-            var emptyCondition = await server.DebugRequestAsync("setBreakpoints", new
-            {
-                source = new { path = script }, breakpoints = new[] { new { line = 1, condition = " " } },
-            });
-            Assert.False(emptyCondition.GetProperty("success").GetBoolean());
-            Assert.Contains("breakpoint condition", emptyCondition.GetProperty("message").GetString());
-            var wrongFrame = await server.DebugRequestAsync("evaluate", new { context = "repl", frameId = 2, expression = "1 + 1" });
-            Assert.False(wrongFrame.GetProperty("success").GetBoolean());
-            Assert.Contains("top stack frame", wrongFrame.GetProperty("message").GetString());
-        }
-        finally
-        {
-            File.Delete(script);
-        }
-    }
-
-    [Fact]
-    public async Task ConditionalBreakpointsUseTheRunningFrameAndCanBeReplacedAtTheSameLine()
-    {
-        var directory = Directory.CreateTempSubdirectory("pow-breakpoint-condition-");
-        var script = Path.Combine(directory.FullName, "conditions.ps1");
-        try
-        {
-            await File.WriteAllTextAsync(script, "foreach ($index in 1..5) {\n    $value = $index\n}\n");
-            await using var server = new NativeServer(dap: true);
-
-            async Task<JsonElement> Request(string command, object arguments)
-            {
-                var response = await server.DebugRequestAsync(command, arguments);
-                Assert.True(response.GetProperty("success").GetBoolean(), response.GetRawText());
-                return response;
-            }
-
-            object Breakpoint(string condition, string? hitCount = null)
-            {
-                var point = new Dictionary<string, object> { ["line"] = 2, ["condition"] = condition };
-                if (hitCount is not null)
-                    point.Add("hitCondition", hitCount);
-                return new { source = new { path = script }, breakpoints = new[] { point } };
-            }
-
-            async Task<string?> CurrentIndex()
-            {
-                await server.WaitForDebugEventAsync("stopped");
-                var evaluated = await Request("evaluate", new { context = "watch", expression = "$index" });
-                return evaluated.GetProperty("body").GetProperty("result").GetString();
-            }
-
-            var initialize = await Request("initialize", new { });
-            Assert.True(initialize.GetProperty("body").GetProperty("supportsConditionalBreakpoints").GetBoolean());
-            Assert.True(initialize.GetProperty("body").GetProperty("supportsHitConditionalBreakpoints").GetBoolean());
-            await Request("launch", new { script });
-            await server.WaitForDebugEventAsync("initialized");
-            await Request("setBreakpoints", Breakpoint("$index -eq 2 # second iteration"));
-            await Request("configurationDone", new { });
-            Assert.Equal("2", await CurrentIndex());
-
-            var invalid = await server.DebugRequestAsync("setBreakpoints", Breakpoint("Get-Variable index"));
-            Assert.False(invalid.GetProperty("success").GetBoolean());
-            Assert.Contains("not commands", invalid.GetProperty("message").GetString());
-            await Request("setBreakpoints", Breakpoint("$index -ge 3", "2"));
-            await Request("continue", new { threadId = 1 });
-            Assert.Equal("4", await CurrentIndex());
-
-            await Request("setBreakpoints", Breakpoint("1 / 0"));
-            await Request("continue", new { threadId = 1 });
-            List<string> output = [];
-            await server.WaitForDebugEventAsync("stopped", output);
-            Assert.Contains("PowerShell breakpoint condition failed", string.Join("", output));
-            await Request("continue", new { threadId = 1 });
-            await server.WaitForDebugEventAsync("terminated");
-            await Request("disconnect", new { });
-        }
-        finally
-        {
-            File.Delete(script);
-            directory.Delete();
-        }
-    }
-
-    [Fact]
-    public async Task DebugConsoleReportsExpiredEvaluationAndKeepsTheFrameStopped()
-    {
-        var directory = Directory.CreateTempSubdirectory("pow-debug-timeout-");
-        var script = Path.Combine(directory.FullName, "slow.ps1");
-        try
-        {
-            await File.WriteAllTextAsync(script, """
-                Add-Type 'public sealed class SlowDebugOperand { public static int operator +(SlowDebugOperand operand, int addend) { System.Threading.Thread.Sleep(5400); return addend; } }'
-                $slow = [SlowDebugOperand]::new()
-                $answer = 42
-                """);
-            await using var server = new NativeServer(dap: true);
-
-            async Task<JsonElement> Request(string command, object arguments)
-            {
-                var response = await server.DebugRequestAsync(command, arguments);
-                Assert.True(response.GetProperty("success").GetBoolean(), response.GetRawText());
-                return response;
-            }
-
-            await Request("initialize", new { });
-            await Request("launch", new { script });
-            await server.WaitForDebugEventAsync("initialized");
-            await Request("setBreakpoints", new { source = new { path = script }, breakpoints = new[] { new { line = 3 } } });
-            await Request("configurationDone", new { });
-            await server.WaitForDebugEventAsync("stopped");
-
-            var expired = await server.DebugRequestAsync("evaluate", new { context = "repl", expression = "$slow + 1" });
-            Assert.False(expired.GetProperty("success").GetBoolean());
-            Assert.Contains("five-second deadline", expired.GetProperty("message").GetString());
-            var retry = await Request("evaluate", new { context = "repl", expression = "6 * 7" });
-            Assert.Equal("42", retry.GetProperty("body").GetProperty("result").GetString());
-
-            await Request("continue", new { threadId = 1 });
-            await server.WaitForDebugEventAsync("terminated");
-            await Request("disconnect", new { });
-        }
-        finally
-        {
-            File.Delete(script);
-            directory.Delete();
-        }
-    }
-
     [Fact]
     public async Task InitializeAndShutdownDoNotNeedPowerShell()
     {
@@ -2038,7 +1875,7 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
         private readonly CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
         private int sequence;
 
-        internal NativeServer(string? pwshPath = null, bool dap = false, string? terminalPipe = null)
+        internal NativeServer(string? pwshPath = null)
         {
             var path = Environment.GetEnvironmentVariable("POW_TEST_SERVER");
             Assert.False(string.IsNullOrEmpty(path), "Set POW_TEST_SERVER to the published native executable.");
@@ -2051,10 +1888,6 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             };
             if (pwshPath is not null)
                 startInfo.Environment["POW_PWSH"] = pwshPath;
-            if (terminalPipe is not null)
-                startInfo.Environment["POW_DAP_PIPE"] = terminalPipe;
-            if (dap)
-                startInfo.ArgumentList.Add("dap");
             process = Process.Start(startInfo)!;
             stderr = process.StandardError.ReadToEndAsync();
         }
@@ -2177,29 +2010,6 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
             return SendFrameAsync(message);
         }
 
-        internal async Task<JsonElement> DebugRequestAsync(string command, object arguments)
-        {
-            int seq = ++sequence;
-            await SendFrameAsync(new { type = "request", seq, command, arguments });
-            var response = await ReadAsync();
-            Assert.Equal(seq, response.GetProperty("request_seq").GetInt32());
-            return response;
-        }
-
-        internal async Task<JsonElement> WaitForDebugEventAsync(string eventName, List<string>? output = null)
-        {
-            while (true)
-            {
-                var message = await ReadAsync();
-                Assert.Equal("event", message.GetProperty("type").GetString());
-                var actual = message.GetProperty("event").GetString();
-                if (actual == eventName)
-                    return message;
-                Assert.Equal("output", actual);
-                if (output is not null)
-                    output.Add(message.GetProperty("body").GetProperty("output").GetString()!);
-            }
-        }
 
         private async Task SendFrameAsync<T>(T message)
         {

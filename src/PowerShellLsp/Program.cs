@@ -2,12 +2,9 @@ using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using StreamJsonRpc;
 
-if (args is ["dap"])
-    return await DebugAdapter.RunAsync();
-
 if (args is not ([] or ["lsp"]))
 {
-    Console.Error.WriteLine("Usage: pow [lsp|dap]");
+    Console.Error.WriteLine("Usage: pow [lsp]");
     return 2;
 }
 

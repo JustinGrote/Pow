@@ -10,10 +10,10 @@ BeforeAll {
 
 Describe 'PowerShell module' {
     It 'exports binary cmdlets' {
-        $commands = Get-Command Get-PowAnalysis, Start-StaticWorker, Start-DebugWorker,
+        $commands = Get-Command Get-PowAnalysis, Start-StaticWorker,
             Start-CompletionWorker, Start-TerminalSession
 
-        $commands.CommandType | Should -Be @('Cmdlet', 'Cmdlet', 'Cmdlet', 'Cmdlet', 'Cmdlet')
+        $commands.CommandType | Should -Be @('Cmdlet', 'Cmdlet', 'Cmdlet', 'Cmdlet')
         $commands.Source | Select-Object -Unique | Should -Be 'Pow'
     }
 }

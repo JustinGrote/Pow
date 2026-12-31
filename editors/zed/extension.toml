@@ -2,7 +2,7 @@ id = "pow"
 name = "Pow"
 version = "0.1.0"
 schema_version = 1
-description = "PowerShell language server and debugger"
+description = "PowerShell language server"
 
 [grammars.powershell]
 repository = "https://github.com/airbus-cert/tree-sitter-powershell"
@@ -14,4 +14,3 @@ languages = ["PowerShell"]
 [language_servers.pow.language_ids]
 PowerShell = "powershell"
 
-[debug_adapters.pow]

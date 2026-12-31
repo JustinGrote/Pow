@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { commands, debug, DebugAdapterExecutable, extensions, Position, RelativePattern, Uri, window, workspace, WorkspaceEdit, type ExtensionContext, type FileSystemWatcher, type Terminal } from "vscode";
+import { commands, extensions, Position, RelativePattern, Uri, window, workspace, WorkspaceEdit, type ExtensionContext, type FileSystemWatcher, type Terminal } from "vscode";
 import type { LanguageClient } from "vscode-languageclient/node";
 import { matchesOpenDocumentVersions } from "./fileRename.js";
 import { registerPowerShellRuntime } from "./powerShellRuntime.js";
@@ -14,7 +14,6 @@ let session: {
   terminal: Terminal;
   pipeName: string;
   secret: string;
-  debugPipe: string;
   editorPipe: string;
   editorTokenHash: string;
 } | undefined;
@@ -68,27 +67,8 @@ export async function activate(context: ExtensionContext): Promise<void> {
   const start = () => (restarting ?? startLanguageClient(context, runtimeEnvironment())).catch((error: unknown) => {
     void window.showErrorMessage(`Pow could not start: ${String(error)}`);
   });
-  context.subscriptions.push(debug.registerDebugAdapterDescriptorFactory("pow", {
-    async createDebugAdapterDescriptor(debugSession) {
-      if (!workspace.isTrusted) {
-        throw new Error("Trust this workspace before running a PowerShell debugging session.");
-      }
-      await restarting;
-      const env = runtimeEnvironment();
-      if (debugSession.configuration.request === "attach") {
-        if (!session) {
-          throw new Error("Run Pow: Open Shared Terminal before attaching.");
-        }
-        return new DebugAdapterExecutable(serverPath(context), ["dap"], {
-          env: { ...env, POW_DAP_PIPE: session.debugPipe },
-        });
-      }
-      return new DebugAdapterExecutable(serverPath(context), ["dap"], { env });
-    },
-  }));
   function createSession() {
     const pipeName = `pow-${randomUUID().replaceAll("-", "")}`;
-    const debugPipe = `pow-d-${randomUUID().replaceAll("-", "")}`;
     const secret = randomUUID().replaceAll("-", "");
     const editorPipe = `pow-e-${randomUUID().replaceAll("-", "")}`;
     const editorToken = randomBytes(32);
@@ -99,7 +79,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
       name: "Pow",
       shellPath: executable ?? "pwsh",
       shellArgs: [
-        "-NoLogo", ...(loadProfiles ? [] : ["-NoProfile"]), "-NoExit", "-CustomPipeName", debugPipe,
+        "-NoLogo", ...(loadProfiles ? [] : ["-NoProfile"]), "-NoExit",
         "-Command", terminalCommand(context),
       ],
       env: {
@@ -109,7 +89,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
         POW_EDITOR_TOKEN: editorToken.toString("hex"),
       },
     });
-    return session = { terminal, pipeName, secret, debugPipe, editorPipe, editorTokenHash };
+    return session = { terminal, pipeName, secret, editorPipe, editorTokenHash };
   }
   context.subscriptions.push(commands.registerCommand("pow.openSession", async () => {
     if (!workspace.isTrusted) {

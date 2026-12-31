@@ -43,16 +43,6 @@ public sealed class StartStaticWorkerCommand : PSCmdlet
     }
 }
 
-[Cmdlet(VerbsLifecycle.Start, "DebugWorker")]
-public sealed class StartDebugWorkerCommand : PSCmdlet
-{
-    protected override void ProcessRecord()
-    {
-        Console.SetOut(Console.Error);
-        DebugSession.Run(Console.OpenStandardInput(), Console.OpenStandardOutput(), Host);
-    }
-}
-
 [Cmdlet(VerbsLifecycle.Start, "CompletionWorker")]
 public sealed class StartCompletionWorkerCommand : PSCmdlet
 {

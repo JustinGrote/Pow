@@ -22,7 +22,7 @@ $nativeHost = if ($IsWindows) { 'pow.exe' } else { 'pow' }
 $libraryPrefix = if ($IsWindows) { '' } else { 'lib' }
 $libraryExtension = if ($IsWindows) { 'dll' } elseif ($IsMacOS) { 'dylib' } else { 'so' }
 $treeSitter = 'tree-sitter', 'tree-sitter-powershell' | ForEach-Object { "$libraryPrefix$_.$libraryExtension" }
-foreach ($required in @($nativeHost) + $treeSitter + 'module/Pow.psd1', 'module/lib/DebugWorker.dll', 'module/lib/Pow.Module.dll') {
+foreach ($required in @($nativeHost) + $treeSitter + 'module/Pow.psd1', 'module/lib/Pow.Module.dll') {
     if (-not (Test-Path -LiteralPath (Join-Path $server $required) -PathType Leaf)) {
         throw "The published server directory is missing $required. Publish the native host and PowerShell module first."
     }
