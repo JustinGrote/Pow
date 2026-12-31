@@ -1,7 +1,6 @@
 local M = {}
 local sessions = {}
 local completion_method = 'powershell/setCompletionSession'
-local adapter_name = 'pow-terminal'
 
 local function local_path(path)
   if type(path) ~= 'string' or path:find('%c')
@@ -130,7 +129,6 @@ function M.open()
   local bytes = assert(vim.uv.random(48), 'Could not generate PowerShell session credentials')
   local pipe = 'pow-' .. hex(bytes:sub(1, 16))
   local secret = hex(bytes:sub(17, 32))
-  local debug_pipe = 'pow-d-' .. hex(bytes:sub(33, 48))
   local trust_file = vim.fs.joinpath(state_dir, 'trust')
   local watch = assert(vim.uv.new_fs_event(), 'Could not watch Neovim directory trust')
   local session
@@ -148,7 +146,7 @@ function M.open()
   local buf = vim.api.nvim_create_buf(false, true)
   local group = vim.api.nvim_create_augroup('PowerShellLspTerminal' .. client.id, { clear = true })
   session = { client = client, root = root, server = server, buf = buf, group = group, watch = watch,
-    trust_file = trust_file, trust = trust, debug_pipe = debug_pipe }
+    trust_file = trust_file, trust = trust }
   sessions[client.id] = session
   vim.api.nvim_create_autocmd('LspDetach', {
     group = group,
@@ -169,7 +167,7 @@ function M.open()
     assert(sessions[client.id] == session and trust_snapshot(trust_file, root) == trust,
       'Neovim directory trust changed before the terminal could start')
     local job = vim.fn.jobstart({
-      pwsh, '-NoLogo', '-NoProfile', '-NoExit', '-CustomPipeName', debug_pipe, '-Command', command,
+      pwsh, '-NoLogo', '-NoProfile', '-NoExit', '-Command', command,
     }, {
       term = true,
       cwd = root,
@@ -199,31 +197,6 @@ function M.open()
     error(err)
   end
   return buf
-end
-
-local function attach_adapter(callback, config)
-  local client, root, server = workspace()
-  assert(config.clientId == client.id, 'Attach from the PowerShell workspace that owns this terminal')
-  local session = assert(active(client, root, server), 'Run :PowerShellLspTerminal before attaching')
-  local env = vim.fn.environ()
-  env.POW_DAP_PIPE = session.debug_pipe
-  local entries = {}
-  for key, value in pairs(env) do
-    entries[#entries + 1] = key .. '=' .. value
-  end
-  callback({ type = 'executable', command = server, args = { 'dap' }, options = { env = entries } })
-end
-
-function M.attach()
-  local client, root, server = workspace()
-  assert(active(client, root, server), 'Run :PowerShellLspTerminal before attaching')
-  local ok, dap = pcall(require, 'dap')
-  assert(ok, 'nvim-dap is required to attach to the PowerShell shared terminal')
-  assert(not dap.adapters[adapter_name] or dap.adapters[adapter_name] == attach_adapter,
-    'The shared terminal adapter name is already in use')
-  dap.adapters[adapter_name] = attach_adapter
-  dap.run({ type = adapter_name, request = 'attach', name = 'Attach to PowerShell terminal', clientId = client.id },
-    { new = true })
 end
 
 return M

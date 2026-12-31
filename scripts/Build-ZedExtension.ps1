@@ -21,7 +21,7 @@ if (-not $grammarRevision) { throw 'The PowerShell grammar must be pinned in ext
 $scratch = [IO.Directory]::CreateTempSubdirectory('pow-zed-')
 try {
     $wit = (New-Item -ItemType Directory -Path (Join-Path $scratch.FullName 'wit')).FullName
-    foreach ($interface in 'common', 'context-server', 'dap', 'extension', 'github', 'http-client', 'lsp', 'nodejs', 'platform', 'process', 'slash-command') {
+    foreach ($interface in 'common', 'context-server', 'extension', 'github', 'http-client', 'lsp', 'nodejs', 'platform', 'process', 'slash-command') {
         Invoke-WebRequest "https://raw.githubusercontent.com/zed-industries/zed/$zedRevision/crates/extension_api/wit/since_v$abi/$interface.wit" `
             -OutFile (Join-Path $wit "$interface.wit") -TimeoutSec 60
     }

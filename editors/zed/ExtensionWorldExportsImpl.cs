@@ -1,7 +1,5 @@
-using System.Text.Json;
 using static ExtensionWorld.IExtensionWorldImports;
 using Context = ExtensionWorld.wit.Imports.zed.extension.IContextServerImports;
-using Debug = ExtensionWorld.wit.Imports.zed.extension.IDapImports;
 using Labels = ExtensionWorld.wit.Imports.zed.extension.ILspImports;
 using Process = ExtensionWorld.wit.Imports.zed.extension.IProcessImports;
 using Slash = ExtensionWorld.wit.Imports.zed.extension.ISlashCommandImports;
@@ -14,28 +12,6 @@ internal sealed class ExtensionWorldExportsImpl : IExtensionWorldExports
 
     public static Process.Command LanguageServerCommand(string languageServerId, Worktree worktree) =>
         new(FindServer(worktree), [], []);
-
-    public static Debug.DebugAdapterBinary GetDapBinary(
-        string adapterName, Debug.DebugTaskDefinition config, string? userInstalledPath, Worktree worktree) =>
-        new(userInstalledPath ?? FindServer(worktree), ["dap"], [], worktree.RootPath(), null,
-            new(config.config, DapRequestKind(adapterName, config.config)));
-
-    public static Debug.StartDebuggingRequestArgumentsRequest DapRequestKind(string adapterName, string config)
-    {
-        try
-        {
-            using var json = JsonDocument.Parse(config);
-            if (json.RootElement.ValueKind == JsonValueKind.Object &&
-                json.RootElement.TryGetProperty("request", out var request) &&
-                request.ValueKind == JsonValueKind.String && request.GetString() == "launch")
-                return Debug.StartDebuggingRequestArgumentsRequest.LAUNCH;
-        }
-        catch (JsonException ex)
-        {
-            throw new WitException<string>(ex.Message, 0);
-        }
-        throw new WitException<string>("PowerShell debugging requires request: launch.", 0);
-    }
 
     private static string FindServer(Worktree worktree) =>
         worktree.Which("pow") ?? throw new WitException<string>("Put pow on Zed's PATH.", 0);
@@ -54,8 +30,4 @@ internal sealed class ExtensionWorldExportsImpl : IExtensionWorldExports
     public static Context.ContextServerConfiguration? ContextServerConfiguration(string id, Project project) => null;
     public static List<string> SuggestDocsPackages(string provider) => throw Unsupported();
     public static void IndexDocs(string provider, string package, KeyValueStore database) => throw Unsupported();
-    public static Debug.DebugScenario DapConfigToScenario(Debug.DebugConfig config) =>
-        throw new WitException<string>("Launch PowerShell from a .zed/debug.json configuration.", 0);
-    public static Debug.DebugScenario? DapLocatorCreateScenario(string name, Debug.TaskTemplate config, string label, string adapter) => null;
-    public static Debug.DebugRequest RunDapLocator(string locator, Debug.TaskTemplate config) => throw Unsupported();
 }

@@ -4,7 +4,7 @@ Open a `.ps1`, `.psm1`, or `.psd1` file to start the language server. Opening ot
 
 Run **Pow: Install PowerShell**, or open the PowerShell language status menu (`{}` in the status bar) and choose **Select or Install PowerShell**. **GitHub Latest** appears first and highlights the release [GitHub marks as latest](https://github.com/PowerShell/PowerShell/releases/latest) when it is compatible. **Stable**, **LTS**, and **Preview** follow and use the versions in [PowerShell's official release metadata](https://raw.githubusercontent.com/PowerShell/PowerShell/refs/heads/master/tools/metadata.json). You can also pick a specific stable version. Pow requires PowerShell 7.4+ and a matching archive for the extension host's OS and architecture. It verifies the download and extracts the official ZIP (Windows) or tarball (macOS and Linux) into extension storage without changing `PATH` or requiring administrator privileges. Extraction uses the host's built-in `tar`.
 
-Use **Pow: Select PowerShell** or the same language status menu to switch between downloaded versions, PowerShell executables found on `PATH` or in standard install directories, and the default (`POW_PWSH`, if set, otherwise `pwsh` on `PATH`). Select local PowerShell 7.4 or newer. Selecting or installing a runtime restarts Pow's language server without reloading VS Code. Pow remembers the selection and uses it for new debug launches. An open Pow shared terminal is replaced, so its variables, running commands, and attached debug session do not carry over. In a remote window, these actions use the remote extension host.
+Use **Pow: Select PowerShell** or the same language status menu to switch between downloaded versions, PowerShell executables found on `PATH` or in standard install directories, and the default (`POW_PWSH`, if set, otherwise `pwsh` on `PATH`). Select local PowerShell 7.4 or newer. Selecting or installing a runtime restarts Pow's language server without reloading VS Code. Pow remembers the selection for the language server. An open Pow shared terminal is replaced, so its variables and running commands do not carry over. In a remote window, these actions use the remote extension host.
 
 The extension provides syntax diagnostics, function outlines, folding, expand selection, semantic highlighting (including statement labels, when supported by the theme), and navigation and completion for simple calls to functions in the same unsaved or saved document.
 
@@ -68,35 +68,3 @@ The shared terminal loads the normal PowerShell console profiles by default. Set
 
 Run `$psEditor.Workspace.OpenFile('./example.ps1')` in the shared terminal to open an existing local file in VS Code. Paths are literal and relative to the terminal's current directory. Other `$psEditor` operations, network paths, and non-filesystem providers are not supported.
 
-## Debug a saved script
-
-In a trusted workspace, select **Debug PowerShell Script** in Run and Debug. Set a line breakpoint before launching. Use the call stack and Variables view to inspect a stopped frame, or add a simple variable such as `$word` to Watch. Watches do not run commands or evaluate arbitrary expressions.
-
-Set **Editor: Inline Values** to **On** to see plain variables such as `$word` on the stopped line. VS Code looks up their current values in the selected stack frame; expressions, scoped names, and splats are not evaluated. For deep call stacks, VS Code loads more frames as needed in **Call Stack**.
-
-In a standalone debug launch, expand a one-dimensional, zero-based array in **Variables** or **Watch**. VS Code groups large arrays into expandable index ranges. The debugger returns at most 256 elements per request and supports up to 256 distinct arrays per stop. Clients without paging see only the first 256 elements. The debugger does not evaluate object properties or expand arbitrary collections.
-
-While stopped in the top stack frame, use the Debug Console to evaluate expressions such as `$word + ' suffix'`, `$count + 1`, or `$items[0]`. This works in standalone and shared-terminal sessions. Commands, assignments, and explicit method calls are not supported in the Debug Console. Evaluation is not sandboxed: operations on objects from the script may still run code. To enter commands in the shared terminal, first resume to its prompt.
-
-Standalone launch uses a separate PowerShell process without profiles. To pass script parameters, add an `args` array to your launch configuration, such as `"args": ["my folder", ""]`. Each entry is a literal positional string; PowerShell does not parse the entries as commands or named parameters.
-
-To run the same saved script without debugging, select **Debug PowerShell Script** and choose **Run > Run Without Debugging** (`Ctrl+F5` by default on Windows and Linux). The script runs once with the same literal arguments and sends its output to the Debug Console. Breakpoints and logpoints are ignored, and the session ends when the script finishes. This applies only to standalone launches, not shared-terminal attach.
-
-Use **Pause** while a script is running to stop at the next executable PowerShell statement. This does not interrupt a blocking command, so the stop can be delayed. In a standalone launch, you can add, edit, or remove line breakpoints while the script is running or paused. Running updates apply without pausing at the next engine checkpoint. A blocking command can make the request time out after about 1.5 seconds, leaving existing breakpoints unchanged. Restricted workspaces can use static language features but cannot start the debugger.
-
-Standalone breakpoints past the end of the saved script are unverified and do not prevent other valid breakpoints in the same file from working. The debugger does not move breakpoints to a different line.
-
-Use **Add Conditional Breakpoint** with an expression such as `$count -eq 3` in either mode. A false condition skips the stop; a condition that throws emits a warning and stops. Conditions use the Debug Console's expression subset, but run inline with the script without a timeout. For **Hit Count**, enter a positive whole number: `3` stops on the third encounter only. Editing or removing the breakpoint resets its count.
-
-Choose **Add Function Breakpoint** in the Breakpoints view and enter a name such as `Get-DebugExample`. A standalone debug launch stops at the caller before PowerShell invokes the named command. Names are case-insensitive and must be unqualified, with no wildcards. Function breakpoints support conditions and hit counts. Set them before launching or while stopped; shared-terminal attach does not support them, and Run Without Debugging ignores them.
-
-Use **Add Logpoint** with a message such as `count={$count + 1}` to write to the Debug Console without stopping. Placeholders use the same expression subset and cannot contain braces. Use `{{` and `}}` for literal braces. Logpoint expression errors are reported without stopping the script.
-
-## Debug in the shared terminal
-
-1. Run **Pow: Open Shared Terminal** in a trusted workspace and wait for its prompt.
-2. Set line breakpoints in a saved script. Start **Attach to PowerShell Shared Terminal** in Run and Debug. If needed, add `{ "type": "pow", "request": "attach", "name": "Attach to PowerShell Shared Terminal" }` to your launch configurations.
-3. Run the script from the shared terminal. The debugger stops in that terminal's runspace, so the script can use functions and variables defined there.
-4. Choose **Disconnect** to resume a paused script and detach without closing the terminal. The adapter removes its own breakpoints and leaves any you set from PowerShell.
-
-Attach only targets the extension-owned terminal, not arbitrary terminal processes. Shared debugging supports line breakpoints, pause, stepping, and inspection of variables and supported expressions in the top frame. Script output goes to the terminal. Set initial breakpoints before attaching. During an attached session, pause the script before editing breakpoints.

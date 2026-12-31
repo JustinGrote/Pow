@@ -9,7 +9,7 @@
   "categories": ["Programming Languages"],
   "files": ["dist", "server", "snippets", "README.md"],
   "main": "./dist/extension.cjs",
-  "activationEvents": ["onLanguage:powershell", "onDebugResolve:pow"],
+  "activationEvents": ["onLanguage:powershell"],
   "capabilities": {
     "untrustedWorkspaces": { "supported": true }
   },
@@ -89,37 +89,6 @@
         }
       }
     },
-    "debuggers": [
-      {
-        "type": "pow",
-        "label": "Pow",
-        "languages": ["powershell"],
-        "configurationAttributes": {
-          "attach": {
-            "properties": {}
-          },
-          "launch": {
-            "required": ["script"],
-            "properties": {
-              "script": {
-                "type": "string",
-                "description": "Absolute path to the PowerShell script."
-              },
-              "args": {
-                "type": "array",
-                "items": { "type": "string" },
-                "description": "Literal positional arguments to pass to the script."
-              }
-            }
-          }
-        },
-        "initialConfigurations": [
-          { "type": "pow", "request": "launch", "name": "Debug PowerShell Script", "script": "${file}" },
-          { "type": "pow", "request": "attach", "name": "Attach to PowerShell Shared Terminal" }
-        ]
-      }
-    ],
-    "breakpoints": [{ "language": "powershell" }],
     "snippets": [{ "language": "powershell", "path": "./snippets/powershell.json" }],
     "languages": [
       {

@@ -1,6 +1,6 @@
 # PowerShell LSP
 
-An early PowerShell 7.4+ language server with a C# Native AOT host and a lazily started PowerShell module. It supports incremental synchronization, pull diagnostics with push fallback, function outlines, folding, semantic highlighting, document-local function navigation, and standalone script debugging. In trusted VS Code workspaces, an extension-owned terminal also supports live completion and debugger attach.
+An early PowerShell 7.4+ language server with a C# Native AOT host and a lazily started PowerShell module. It supports incremental synchronization, pull diagnostics with push fallback, function outlines, folding, semantic highlighting, and document-local function navigation. In trusted VS Code workspaces, an extension-owned terminal also supports live completion.
 
 ## Build and test
 
@@ -64,7 +64,7 @@ One-time setup:
 
 The workflows do not store Marketplace or Open VSX credentials. The publishing jobs request GitHub OIDC tokens and require the Trusted Publishing policies above. If either policy is missing or the repository/workflow/environment names differ, publishing fails and that GitHub environment records the failure.
 
-In a trusted workspace, run **Pow: Open Shared Terminal** to opt into live completion or attach the debugger to the same runspace. See the [VS Code extension guide](editors/vscode/README.md) for setup, profile settings, and limits.
+In a trusted workspace, run **Pow: Open Shared Terminal** to opt into live completion in the same runspace. See the [VS Code extension guide](editors/vscode/README.md) for setup, profile settings, and limits.
 
 ### Workspace diagnostics and Specter rules
 
@@ -82,50 +82,27 @@ Specter rules that do not need a PowerShell runspace run in the existing static 
 
 ### Neovim
 
-Add `editors/neovim` to your runtime path and use a Neovim version with `vim.lsp.enable`. The server starts only for PowerShell buffers. For standalone script debugging, call `require('powershell_lsp').setup_dap()` after loading `nvim-dap`.
+Add `editors/neovim` to your runtime path and use a Neovim version with `vim.lsp.enable`. The server starts only for PowerShell buffers.
 
 On Neovim 0.13 or newer, open a saved PowerShell script in a local LSP workspace (the default root marker is `.git`). Once the server attaches, run `:PowerShellLspTerminal` and approve Neovim's directory trust prompt if needed. This opens a terminal split in the workspace with `-NoProfile`. Press `i` to enter terminal mode. Functions and variables you define there are available to LSP completion; their names are cached, so they complete even while the terminal is busy. Opening a script or trusting a directory alone never starts the terminal.
-
-To debug in that same runspace, load `nvim-dap`, set a breakpoint in a saved script, and run `:PowerShellLspAttach` from a PowerShell buffer in the same workspace. Then execute the script in the terminal. Use `require('dap').disconnect({ terminateDebuggee = false })` to detach without closing the terminal. This is separate from the standalone launcher and doesn't require `setup_dap()`.
 
 Run `:PowerShellLspTerminal` again from the workspace to show the existing terminal. Type `exit` in the terminal, wipe its buffer, or run `:trust ++remove /path/to/workspace` to close it. Changes to Neovim's trust database or LSP detach from the buffer that opted in also close the terminal and restore static completion; the editor does not re-prompt or restart it automatically.
 
 While waiting for shared-terminal completion, static suggestions arrive within about 850 ms and LSP work-done progress reports the delay. Neovim warns when the wait times out. Set `vim.g.pow_shared_terminal_timeout` before opening the terminal to change the wait in seconds (default 5, range 1 to 60). Late results are reused only for matching buffers; already-running completers are not forcibly stopped.
 
-With `POW_SERVER` set as above and `NVIM_DAP_PATH` pointing to your `nvim-dap` checkout, run the headless tests from the repository root. The shared terminal test uses isolated Neovim state and is verified with Neovim 0.13 and `nvim-dap` 0.10.0 on Linux.
+With `POW_SERVER` set as above, run the headless tests from the repository root. The shared terminal test uses isolated Neovim state and is verified with Neovim 0.13 on Linux.
 
 ```sh
 nvim --headless -u NONE -l editors/neovim/test/static.lua
-nvim --headless -u NONE -l editors/neovim/test/debug.lua
 bash editors/neovim/test/terminal.sh
 ```
 
-Run the unit tests with [Busted](https://lunarmodules.github.io/busted/), without Neovim or `nvim-dap`:
+Run the unit tests with [Busted](https://lunarmodules.github.io/busted/), without Neovim:
 
 ```sh
 busted --lpath='./editors/neovim/lua/?.lua;./editors/neovim/lua/?/init.lua' editors/neovim/test
 ```
 
-### Zed
-
-Build the extension package on Linux x64 with `pwsh -NoProfile -File scripts/Build-ZedExtension.ps1`. It compiles the C# Native AOT WASI component for Zed's stable 0.6.0 extension ABI and builds a pinned PowerShell grammar. The package is separate from the native host and module built above.
-
-Copy the contents of `artifacts/zed-extension` into `extensions/installed/pow` under your Zed data directory, or under a fresh directory passed to `zed --user-data-dir`. Start Zed 1.33 with the native executable's directory on its `PATH`; retain the adjacent `module/` and keep `pwsh` on `PATH`. Trust the workspace if you want Zed to start the language server and debugger. Do not install the community PowerShell extension alongside this one, since both register the same language.
-
-For standalone debugging, add a scenario to `.zed/debug.json`:
-
-```json
-[
-  {
-    "label": "Debug PowerShell script",
-    "adapter": "pow",
-    "request": "launch",
-    "script": "$ZED_WORKTREE_ROOT/example.ps1"
-  }
-]
-```
-
-Set a line breakpoint in the saved script, then select the scenario with **debugger: start**. The extension runs the same native binary as a DAP adapter. The generic new-process dialog and attach are not supported. The Linux smoke driver is `bash editors/zed/test/smoke.sh artifacts/zed-extension artifacts/server/pow`; it requires Zed, `xvfb-run`, `xdotool`, and a Vulkan driver. This flow is verified with Zed 1.33.0 on Linux.
 
 ## Measure initialization
 
@@ -138,15 +115,11 @@ pwsh -NoProfile -File scripts/Measure-Initialization.ps1 \
   -OutlineFixture tests/fixtures/benchmark.ps1
 ```
 
-The script reports p50/p95 launch-to-initialize latency with a fresh process, a warm filesystem, no workspace, and one uncounted warm-up per server. With `-OutlineFixture`, it also measures time to the first nonempty outline both from opening the script and from process launch, including deferred worker startup. Add `-WorkspaceFiles 64` to separately measure the first and repeated workspace-symbol query with 64 generated scripts. Both queries must return the expected symbol from an unopened file. Add `-EditBurstSize 32` to measure time from the first and last of 32 incremental edits until the native server returns an outline for the final buffer, after warming the worker on a generated 128-function script. Add `-StandaloneDebug` to measure the native adapter's initialization, first verified breakpoint stop, and first stopped-frame expression. The script validates shutdown or disconnect on each sample. It does not measure editor activation or shared-terminal debugging.
+The script reports p50/p95 launch-to-initialize latency with a fresh process, a warm filesystem, no workspace, and one uncounted warm-up per server. With `-OutlineFixture`, it also measures time to the first nonempty outline both from opening the script and from process launch, including deferred worker startup. Add `-WorkspaceFiles 64` to separately measure the first and repeated workspace-symbol query with 64 generated scripts. Both queries must return the expected symbol from an unopened file. Add `-EditBurstSize 32` to measure time from the first and last of 32 incremental edits until the native server returns an outline for the final buffer, after warming the worker on a generated 128-function script.
 
 On a controlled runner comparable to the documented Linux benchmark, add `-WorkspaceFiles 64 -Iterations 20 -AssertBudget` to enforce native p95 budgets: 25 ms to initialize, 900 ms to the first outline from process launch, and 900 ms / 2 ms for cold / warm workspace search. Shared hosted CI does not enforce these wall-clock budgets.
 
 Use `-WorkspaceFiles 512` without `-AssertBudget` to measure search at the file-count limit. For unopened files, the static worker extracts function symbols in compiled code after the same parser preflight. Initialization still starts neither the worker nor the index, and the scan limits and results are unchanged.
-
-For a standalone debugger comparison, combine `-StandaloneDebug`, `-PsesStartScript`, and `-Iterations 20`. The benchmark alternates the native adapter and the PSES debug-only stdio host, verifies that both stop at the same breakpoint and return the same top-frame variable through Watch, and checks that both acknowledge disconnect. The harness stops PSES after disconnect because it leaves its host running. This does not measure editor activation or the shared terminal.
-
-For an editor-independent shared-terminal comparison on Linux with `tmux`, use `-SharedTerminal -PsesStartScript /path/to/PowerShellEditorServices/Start-EditorServices.ps1 -Iterations 20` as a separate scenario. Both targets must accept a real terminal command, complete the variable defined by it, hit the same saved-script breakpoint when run from the terminal, and return the same value through Watch. Use the same `-PowerShellPath` for both. The harness uses fresh private sessions without profiles and does not measure editor activation, resume, or detach.
 
 On Linux with Python 3, run `pwsh -NoProfile -File scripts/Measure-Initialization.ps1 -ServerPath artifacts/server/pow -ObsoleteWork -Iterations 20` as a separate scenario. It holds a warmed worker's real outline reply and measures how quickly cancellation with numeric and string request IDs returns `RequestCancelled`, without losing that analysis for another request. It also measures recovery after 16 incremental edits, verifying that the obsolete outline and workspace search report `ContentModified`. The recovery timing includes the controlled release of the obsolete reply; it is not ordinary typing latency.
 
@@ -165,12 +138,12 @@ xvfb-run -a bun run --cwd editors/vscode test:acceptance --label trusted --fgrep
 
 The `open-to-diagnostic-ms` sample includes extension activation, server launch, worker startup, and delivery of a diagnostic for an untitled buffer. It does not include VS Code's window startup or VSIX installation. Keep the VS Code and PowerShell versions fixed, exclude a warm-up run, and run samples without other builds or tests.
 
-With the same environment variables, use the following command once per fresh Extension Development Host to measure the shared terminal and debugger:
+With the same environment variables, use the following command once per fresh Extension Development Host to measure the shared terminal:
 
 ```sh
 xvfb-run -a bun run --cwd editors/vscode test:acceptance \
   --code-version 1.151.1 --label trusted \
-  --grep 'uses isolated completion|attaches to the owned terminal'
+  --grep 'uses isolated completion'
 ```
 
-This measures opening a new shared terminal until a real command writes a marker (including readiness polling), one live completion from that terminal, debugger attach through configuration, and dispatch-to-first-stop after attach. The language server is already warm, terminal profiles are disabled, and only successful flows produce samples. Report failed runs separately.
+This measures opening a new shared terminal until a real command writes a marker (including readiness polling) and one live completion from that terminal. The language server is already warm, terminal profiles are disabled, and only successful flows produce samples. Report failed runs separately.

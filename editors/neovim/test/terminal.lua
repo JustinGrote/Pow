@@ -1,5 +1,3 @@
-local dap
-
 local function wait_for(description, fn)
   assert(vim.wait(15000, fn, 25), description)
 end
@@ -8,22 +6,11 @@ local function quote(text)
   return "'" .. text:gsub("'", "''") .. "'"
 end
 
-local function request(session, command, params)
-  local result, failure, done
-  session:request(command, params, function(err, response)
-    failure, result, done = err, response, true
-  end)
-  wait_for('No DAP response for ' .. command, function() return done end)
-  assert(not failure, vim.inspect(failure))
-  return result
-end
-
 local function run()
   local scratch = assert(vim.env.POW_NVIM_TEST_ROOT, 'Run this test through terminal.sh')
   assert(vim.fn.stdpath('state') == scratch .. '/state/nvim', 'Refusing to use non-test Neovim state')
   local repo = vim.fn.getcwd()
   vim.opt.runtimepath:prepend(repo .. '/editors/neovim')
-  vim.opt.runtimepath:prepend(assert(vim.env.NVIM_DAP_PATH, 'Set NVIM_DAP_PATH to the nvim-dap checkout'))
   vim.cmd('filetype plugin on')
 
   local root = scratch .. '/local workspace'
@@ -60,7 +47,6 @@ local function run()
     return not vim.iter(vim.api.nvim_list_bufs()):any(function(buf) return vim.bo[buf].buftype == 'terminal' end)
   end
   only_static()
-  assert(not package.loaded.dap, 'Opening a script must not load nvim-dap')
   assert(vim.fn.filereadable(vim.fn.stdpath('state') .. '/trust') == 0, 'Opening a script changed trust')
   assert(no_terminal(), 'Opening a script must not start a terminal')
   assert(vim.secure.trust({ action = 'deny', path = root }))
@@ -69,9 +55,9 @@ local function run()
   assert(no_terminal(), 'Trust alone must not start a terminal')
   vim.cmd.PowerShellLspTerminal()
   local term = vim.api.nvim_get_current_buf()
-  assert(vim.bo[term].buftype == 'terminal' and not package.loaded.dap)
+  assert(vim.bo[term].buftype == 'terminal')
   local job = vim.bo[term].channel
-  assert(job > 0 and not vim.env.POW_SESSION_SECRET and not vim.env.POW_DAP_PIPE)
+  assert(job > 0 and not vim.env.POW_SESSION_SECRET)
   local function send(command)
     vim.api.nvim_chan_send(job, command .. '\r')
   end
@@ -98,54 +84,16 @@ local function run()
     end)
   end)
 
-  dap = require('dap')
-  local stopped
-  dap.listeners.after.event_stopped['pow-test'] = function(session, event)
-    if event.reason == 'breakpoint' then stopped = session end
-  end
-  vim.api.nvim_set_current_win(probe_win)
-  vim.cmd.edit(vim.fn.fnameescape(script))
-  local script_buf = vim.api.nvim_get_current_buf()
-  wait_for('The breakpoint script did not attach to the same LSP workspace', function()
-    return vim.lsp.buf_is_attached(script_buf, client.id)
-  end)
-  vim.api.nvim_win_set_cursor(0, { 2, 0 })
-  dap.set_breakpoint()
-  vim.cmd.PowerShellLspAttach()
-  wait_for('Could not configure the shared terminal debugger', function()
-    local session = dap.session()
-    return session and session.initialized
-  end)
-  send('& ' .. quote(script))
-  wait_for('The script launched in the shared terminal did not hit the breakpoint', function() return stopped end)
-  local frame = request(stopped, 'stackTrace', { threadId = 1 }).stackFrames[1]
-  assert(frame.line == 2 and frame.source.path == script, vim.inspect(frame))
-  local scope = request(stopped, 'scopes', { frameId = frame.id }).scopes[1]
-  local variables = request(stopped, 'variables', { variablesReference = scope.variablesReference }).variables
-  assert(vim.iter(variables):any(function(variable)
-    return variable.name == 'word' and variable.value:find('from terminal', 1, true)
-  end), 'The debugger did not see the value set in the terminal')
-  dap.disconnect({ terminateDebuggee = false })
-  wait_for('Debugger failed to detach or stopped the terminal script', function()
-    return not dap.session() and vim.fn.filereadable(finished) == 1 and vim.fn.readfile(finished)[1] == 'from terminal'
-  end)
-  send('[IO.File]::WriteAllText(' .. quote(usable) .. ', $global:NvimSharedWord)')
-  wait_for('Terminal did not return the expected value after DAP detach', function()
-    return vim.fn.filereadable(usable) == 1 and vim.fn.readfile(usable)[1] == 'from terminal'
-  end)
-
   assert(vim.secure.trust({ action = 'remove', path = root }))
   wait_for('Removing directory trust did not close the shared terminal', function()
     return not vim.api.nvim_buf_is_valid(term)
   end)
   only_static()
-  assert(not pcall(vim.cmd.PowerShellLspAttach), 'Attach still works after revocation')
-
   assert(vim.secure.trust({ action = 'allow', path = root }))
   vim.cmd.PowerShellLspTerminal()
   local second = vim.api.nvim_get_current_buf()
   vim.api.nvim_set_current_win(probe_win)
-  vim.lsp.buf_detach_client(script_buf, client.id)
+  vim.lsp.buf_detach_client(probe_buf, client.id)
   wait_for('LSP detach did not close the shared terminal', function()
     return not vim.api.nvim_buf_is_valid(second)
   end)
@@ -166,7 +114,6 @@ end
 
 local ok, failure = xpcall(run, debug.traceback)
 if not ok then
-  if dap then dap.close() end
   io.stderr:write(failure .. '\n')
   vim.cmd('cquit')
 end
