@@ -1855,7 +1855,11 @@ public sealed partial class NativeServerTests(ITestOutputHelper output)
                 new CompletionReply(CompletionProtocol.Version, 0, nextText.Length, [new("Get-Xitem", "Get-Xitem", 3)]),
                 deadline.Token);
         }
-        var item = Assert.Single((await next).EnumerateArray());
+        var completion = await next;
+        var items = completion.ValueKind == JsonValueKind.Array
+            ? completion.EnumerateArray()
+            : completion.GetProperty("items").EnumerateArray();
+        var item = Assert.Single(items);
         Assert.Equal(reuse ? "Get-Live" : "Get-Xitem", item.GetProperty("label").GetString());
         Assert.True(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(Range(0, 0, 0, nextText.Length)),
                 item.GetProperty("textEdit").GetProperty("range")),
