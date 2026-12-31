@@ -1,0 +1,79 @@
+name: 🚀 Deploy published release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  vscode-marketplace:
+    name: 🚀 VS Code Marketplace
+    runs-on: ubuntu-26.04
+    environment:
+      name: Visual Studio Marketplace
+      url: https://marketplace.visualstudio.com/items?itemName=pow.pow
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: 🚚 Checkout
+        uses: actions/checkout@v5
+      - name: ⚡ Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: 📥 Download release VSIX artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $null = New-Item -ItemType Directory -Force -Path ./artifacts/release
+          gh release download '${{ github.event.release.tag_name }}' --repo '${{ github.repository }}' --pattern '*.vsix' --dir ./artifacts/release
+          $vsix = @(Get-ChildItem ./artifacts/release -Filter *.vsix -File)
+          if ($vsix.Count -ne 6) {
+            throw "Expected 6 platform VSIX artifacts, found $($vsix.Count)."
+          }
+      - name: 📦 Publish to VS Code Marketplace
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $files = @(Get-ChildItem ./artifacts/release -Filter *.vsix -File | ForEach-Object { $_.FullName })
+          bun x @vscode/vsce@4.1.1 publish --oidc --packagePath $files
+
+  open-vsx:
+    name: 🚀 Open VSX Registry
+    runs-on: ubuntu-26.04
+    environment:
+      name: Open VSX Registry
+      url: https://open-vsx.org/extension/pow/pow
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: 🚚 Checkout
+        uses: actions/checkout@v5
+      - name: ⚡ Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: 📥 Download release VSIX artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $null = New-Item -ItemType Directory -Force -Path ./artifacts/release
+          gh release download '${{ github.event.release.tag_name }}' --repo '${{ github.repository }}' --pattern '*.vsix' --dir ./artifacts/release
+          $vsix = @(Get-ChildItem ./artifacts/release -Filter *.vsix -File)
+          if ($vsix.Count -ne 6) {
+            throw "Expected 6 platform VSIX artifacts, found $($vsix.Count)."
+          }
+      - name: 📦 Publish to Open VSX
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $files = @(Get-ChildItem ./artifacts/release -Filter *.vsix -File | ForEach-Object { $_.FullName })
+          bun x ovsx@1.2.0 publish --trusted-publishing --packagePath $files

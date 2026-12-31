@@ -29,7 +29,7 @@ async function retryCanceled<T>(action: () => Thenable<T>): Promise<T> {
 }
 
 async function rmRetry(path: string): Promise<void> {
-  for (let attempt = 0; attempt < 10; attempt++) {
+  for (let attempt = 0; attempt < 20; attempt++) {
     try {
       await rm(path, { recursive: true, force: true });
       return;
@@ -38,7 +38,7 @@ async function rmRetry(path: string): Promise<void> {
           !["EBUSY", "ENOTEMPTY", "EPERM"].includes(String(error.code))) {
         throw error;
       }
-      await delay(50 * (attempt + 1));
+      await delay(100 * (attempt + 1));
     }
   }
   await rm(path, { recursive: true, force: true });
@@ -202,7 +202,7 @@ suite("PowerShell in VS Code", () => {
       assert.deepEqual(await readdir(storage), [preview]);
     } finally {
       globalThis.fetch = fetch;
-      await rm(scratch, { recursive: true, force: true });
+      await rmRetry(scratch);
     }
   });
 
@@ -309,8 +309,8 @@ suite("PowerShell in VS Code", () => {
       globalThis.fetch = fetch;
       await configuration.update("loadTerminalProfiles", profiles, true);
       await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
-      if (installedDirectory) await rm(installedDirectory, { recursive: true, force: true });
-      await rm(scratch, { recursive: true, force: true });
+      if (installedDirectory) await rmRetry(installedDirectory);
+      await rmRetry(scratch);
     }
   });
 
@@ -393,7 +393,7 @@ suite("PowerShell in VS Code", () => {
     } finally {
       await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
       await restore();
-      await rm(directory, { recursive: true, force: true });
+      await rmRetry(directory);
     }
   });
 
@@ -936,7 +936,7 @@ suite("PowerShell in VS Code", () => {
       assert.equal(existsSync(before.fsPath), false);
     } finally {
       await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
-      await rm(folder.fsPath, { recursive: true, force: true });
+      await rmRetry(folder.fsPath);
     }
   });
 
@@ -984,7 +984,7 @@ suite("PowerShell in VS Code", () => {
       assert.equal(document.getText(), "foreach ($x in 1, 2) {\n    $x | % { $_ }\n}\n");
     } finally {
       await commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
-      await rm(directory, { recursive: true, force: true });
+      await rmRetry(directory);
     }
   });
 
@@ -1254,7 +1254,7 @@ suite("PowerShell in VS Code", () => {
         await debug.stopDebugging(session);
       }
       debug.removeBreakpoints([breakpoint]);
-      await rm(directory, { recursive: true, force: true });
+      await rmRetry(directory);
     }
   });
 
@@ -1297,7 +1297,7 @@ suite("PowerShell in VS Code", () => {
       }
       tracker.dispose();
       debug.removeBreakpoints([point]);
-      await rm(directory, { recursive: true, force: true });
+      await rmRetry(directory);
     }
   });
 
@@ -1376,7 +1376,7 @@ suite("PowerShell in VS Code", () => {
       tracker.dispose();
       debug.removeBreakpoints([original]);
       await commands.executeCommand("workbench.action.closeActiveEditor");
-      await rm(directory, { recursive: true, force: true });
+      await rmRetry(directory);
     }
   });
 
@@ -1545,7 +1545,7 @@ suite("PowerShell in VS Code", () => {
       Object.defineProperty(window, "setStatusBarMessage", { value: setStatusBarMessage });
       await configuration.update("sharedTerminal.timeout", previousTimeout, true);
       await configuration.update("loadTerminalProfiles", previous, true);
-      await rm(directory, { recursive: true, force: true });
+      await rmRetry(directory);
       await commands.executeCommand("workbench.action.closeActiveEditor");
     }
   });
@@ -1606,7 +1606,7 @@ suite("PowerShell in VS Code", () => {
       terminal?.dispose();
       await configuration.update("loadTerminalProfiles", previous, true);
       await commands.executeCommand("workbench.action.closeActiveEditor");
-      await rm(directory, { recursive: true, force: true });
+      await rmRetry(directory);
     }
   });
 
@@ -1765,7 +1765,7 @@ suite("PowerShell in VS Code", () => {
       terminal?.dispose();
       await configuration.update("loadTerminalProfiles", previous, true);
       await commands.executeCommand("workbench.action.closeActiveEditor");
-      await rm(directory, { recursive: true, force: true });
+      await rmRetry(directory);
     }
   });
 });

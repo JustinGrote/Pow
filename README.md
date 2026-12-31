@@ -46,6 +46,24 @@ The GitHub Actions workflow builds the native host and VSIX on Linux, macOS, and
 
 The [CI workflow](.github/workflows/ci.yml) builds and tests the installed package on Linux, macOS, and Windows runners and uploads the VSIX after the tests pass. It can also be started manually from the Actions tab.
 
+### GitHub release deployment
+
+Each push to `main` builds Linux, macOS, and Windows VSIX packages for x64 and arm64, runs CI, and creates a draft GitHub release with all six VSIX artifacts. The draft tag and package version are derived from the base extension version plus the workflow run number. Release notes are generated from changes since the latest published release.
+
+Publishing the draft release triggers [.github/workflows/deploy.yml](.github/workflows/deploy.yml). The workflow downloads the attached VSIX packages and publishes them to the Visual Studio Marketplace and Open VSX. GitHub Actions deployment environments named `Visual Studio Marketplace - pow.pow` and `Open VSX - pow.pow` record the separate target results and link to their registry pages.
+
+One-time setup:
+
+1. In the repository, open **Settings > Environments** and create `Visual Studio Marketplace - pow.pow` and `Open VSX - pow.pow`. Set the environment display URLs to `https://marketplace.visualstudio.com/items?itemName=pow.pow` and `https://open-vsx.org/extension/pow/pow`.
+2. For a protected deployment, add the required reviewers to each environment. This approval step is optional but recommended.
+3. Sign in to the [Visual Studio Marketplace publisher management page](https://marketplace.visualstudio.com/manage), open the `pow` publisher, and select **Trusted Publishing**.
+4. Create a Marketplace policy named `Pow release`, with repository owner `justingrote`, repository `pow`, workflow filename `deploy.yml`, and environment `Visual Studio Marketplace - pow.pow`.
+5. Own the `pow` namespace on Open VSX and register a trusted publisher for repository `justingrote/pow`, workflow `.github/workflows/deploy.yml`, and environment `Open VSX - pow.pow`.
+6. Before publishing a draft for the first time, run the workflow once within the trusted-publisher activation window required by the registry.
+7. Review a draft release in **Releases**, optionally edit the generated notes, assign or confirm the tag, and select **Publish release**.
+
+The workflows do not store Marketplace or Open VSX credentials. The publishing jobs request GitHub OIDC tokens and require the Trusted Publishing policies above. If either policy is missing or the repository/workflow/environment names differ, publishing fails and that GitHub environment records the failure.
+
 In a trusted workspace, run **Pow: Open Shared Terminal** to opt into live completion or attach the debugger to the same runspace. See the [VS Code extension guide](editors/vscode/README.md) for setup, profile settings, and limits.
 
 ### Workspace diagnostics and Specter rules

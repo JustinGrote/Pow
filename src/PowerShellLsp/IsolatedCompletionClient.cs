@@ -5,7 +5,7 @@ using PowerShellLsp.Worker;
 internal sealed class IsolatedCompletionClient : IAsyncDisposable
 {
     private readonly PowerShellWorker worker = new("Start-CompletionWorker", TimeSpan.FromMilliseconds(1500),
-        coldRequestTimeout: TimeSpan.FromSeconds(5));
+        coldRequestTimeout: TimeSpan.FromSeconds(15));
     private int completing;
 
     internal async Task<CompletionReply?> TryCompleteAsync(string uri, string text, int offset, CancellationToken token,
